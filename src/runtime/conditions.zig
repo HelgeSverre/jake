@@ -1,9 +1,14 @@
 //! @if/@elif/@else conditional evaluation.
+//!
+//! Supports boolean operators (`!`, `&&`, `||`, parentheses) with standard
+//! precedence (`!` > `&&` > `||`), bare `true`/`false`, and built-in condition
+//! predicates (`env`, `exists`, `eq`, `neq`, `command`, `is_platform`, `is_*`).
 
 const std = @import("std");
 const builtin = @import("builtin");
 const compat = @import("../compat.zig");
 const system = @import("../util/system.zig");
+const env_mod = @import("env.zig");
 
 pub const ConditionError = error{
     InvalidSyntax,
@@ -18,98 +23,232 @@ pub const ConditionContext = struct {
     watch_mode: bool = false,
     dry_run: bool = false,
     verbose: bool = false,
+    /// Optional Jake runtime Environment (`@dotenv` + `@export` + OS env).
+    env: ?*const env_mod.Environment = null,
 };
 
-/// Evaluates a condition expression like "env(VAR)", "exists(path)", "eq(a, b)"
+/// Evaluates a condition expression supporting `!`, `&&`, `||`, parentheses,
+/// `true`/`false`, and predicates like `env(VAR)`, `exists(path)`, `eq(a, b)`.
 pub fn evaluate(
     condition: []const u8,
     variables: *const std.StringHashMap([]const u8),
     context: ConditionContext,
 ) ConditionError!bool {
-    const trimmed = std.mem.trim(u8, condition, " \t");
+    var parser = ExprParser{
+        .input = condition,
+        .pos = 0,
+        .variables = variables,
+        .context = context,
+    };
+    const result = try parser.parseOr();
+    parser.skipWhitespace();
+    if (parser.pos != parser.input.len) return ConditionError.InvalidSyntax;
+    return result;
+}
 
-    // Handle bare boolean literals
-    if (std.mem.eql(u8, trimmed, "true")) {
-        return true;
-    } else if (std.mem.eql(u8, trimmed, "false")) {
+const ExprParser = struct {
+    input: []const u8,
+    pos: usize,
+    variables: *const std.StringHashMap([]const u8),
+    context: ConditionContext,
+
+    fn skipWhitespace(self: *ExprParser) void {
+        while (self.pos < self.input.len and (self.input[self.pos] == ' ' or self.input[self.pos] == '\t')) {
+            self.pos += 1;
+        }
+    }
+
+    fn matchStr(self: *ExprParser, needle: []const u8) bool {
+        if (self.pos + needle.len <= self.input.len and std.mem.eql(u8, self.input[self.pos .. self.pos + needle.len], needle)) {
+            self.pos += needle.len;
+            return true;
+        }
         return false;
     }
 
-    // Parse function call: func(args)
-    if (std.mem.indexOf(u8, trimmed, "(")) |paren_start| {
-        const func_name = trimmed[0..paren_start];
-        const paren_end = std.mem.lastIndexOf(u8, trimmed, ")") orelse return ConditionError.InvalidSyntax;
-        if (paren_end <= paren_start) return ConditionError.InvalidSyntax;
-
-        const args_str = trimmed[paren_start + 1 .. paren_end];
-        const has_args = paren_start + 1 < paren_end;
-
-        // Runtime state conditions (no arguments)
-        if (std.mem.eql(u8, func_name, "is_watching")) {
-            return context.watch_mode;
-        } else if (std.mem.eql(u8, func_name, "is_dry_run")) {
-            return context.dry_run;
-        } else if (std.mem.eql(u8, func_name, "is_verbose")) {
-            return context.verbose;
+    fn parseOr(self: *ExprParser) ConditionError!bool {
+        var left = try self.parseAnd();
+        while (true) {
+            self.skipWhitespace();
+            if (!self.matchStr("||")) break;
+            const right = try self.parseAnd();
+            left = left or right;
         }
-        // OS/platform conditions (no arguments)
-        else if (std.mem.eql(u8, func_name, "is_macos")) {
-            return builtin.os.tag == .macos;
-        } else if (std.mem.eql(u8, func_name, "is_linux")) {
-            return builtin.os.tag == .linux;
-        } else if (std.mem.eql(u8, func_name, "is_windows")) {
-            return builtin.os.tag == .windows;
-        } else if (std.mem.eql(u8, func_name, "is_unix")) {
-            return switch (builtin.os.tag) {
-                .linux, .macos, .freebsd, .openbsd, .netbsd, .dragonfly => true,
-                else => false,
-            };
-        }
-
-        // Conditions that require arguments
-        if (!has_args) {
-            return ConditionError.MissingArgument;
-        }
-
-        if (std.mem.eql(u8, func_name, "env")) {
-            return evaluateEnv(args_str);
-        } else if (std.mem.eql(u8, func_name, "exists")) {
-            return evaluateExists(args_str, variables);
-        } else if (std.mem.eql(u8, func_name, "eq")) {
-            return evaluateEq(args_str, variables, true);
-        } else if (std.mem.eql(u8, func_name, "neq")) {
-            return evaluateEq(args_str, variables, false);
-        } else if (std.mem.eql(u8, func_name, "is_platform")) {
-            return evaluatePlatform(args_str);
-        } else if (std.mem.eql(u8, func_name, "command")) {
-            return evaluateCommand(args_str);
-        } else {
-            return ConditionError.UnknownFunction;
-        }
+        return left;
     }
 
-    // Unknown format
-    return ConditionError.InvalidSyntax;
+    fn parseAnd(self: *ExprParser) ConditionError!bool {
+        var left = try self.parseUnary();
+        while (true) {
+            self.skipWhitespace();
+            if (!self.matchStr("&&")) break;
+            const right = try self.parseUnary();
+            left = left and right;
+        }
+        return left;
+    }
+
+    fn parseUnary(self: *ExprParser) ConditionError!bool {
+        self.skipWhitespace();
+        if (self.pos < self.input.len and self.input[self.pos] == '!') {
+            self.pos += 1;
+            return !(try self.parseUnary());
+        }
+        return self.parsePrimary();
+    }
+
+    fn parsePrimary(self: *ExprParser) ConditionError!bool {
+        self.skipWhitespace();
+        if (self.pos >= self.input.len) return ConditionError.InvalidSyntax;
+
+        // Parenthesized sub-expression: (expr)
+        if (self.input[self.pos] == '(') {
+            self.pos += 1;
+            const val = try self.parseOr();
+            self.skipWhitespace();
+            if (self.pos >= self.input.len or self.input[self.pos] != ')') {
+                return ConditionError.InvalidSyntax;
+            }
+            self.pos += 1;
+            return val;
+        }
+
+        // Read identifier (predicate name or boolean literal)
+        const ident_start = self.pos;
+        while (self.pos < self.input.len and (std.ascii.isAlphanumeric(self.input[self.pos]) or self.input[self.pos] == '_')) {
+            self.pos += 1;
+        }
+        if (self.pos == ident_start) return ConditionError.InvalidSyntax;
+        const ident = self.input[ident_start..self.pos];
+
+        // Bare boolean literal
+        if (std.mem.eql(u8, ident, "true")) return true;
+        if (std.mem.eql(u8, ident, "false")) return false;
+
+        // Function call: func(args)
+        if (self.pos >= self.input.len or self.input[self.pos] != '(') {
+            return ConditionError.InvalidSyntax;
+        }
+        self.pos += 1; // consume '('
+
+        const args_start = self.pos;
+        var depth: usize = 1;
+        var quote: ?u8 = null;
+        while (self.pos < self.input.len and depth > 0) : (self.pos += 1) {
+            const c = self.input[self.pos];
+            if (quote) |q| {
+                if (c == '\\' and self.pos + 1 < self.input.len) {
+                    self.pos += 1;
+                } else if (c == q) {
+                    quote = null;
+                }
+            } else {
+                if (c == '"' or c == '\'') {
+                    quote = c;
+                } else if (c == '(') {
+                    depth += 1;
+                } else if (c == ')') {
+                    depth -= 1;
+                    if (depth == 0) break;
+                }
+            }
+        }
+        if (depth != 0 or quote != null) return ConditionError.InvalidSyntax;
+        const args_str = self.input[args_start..self.pos];
+        self.pos += 1; // consume matching ')'
+
+        return evaluateCall(ident, args_str, self.variables, self.context);
+    }
+};
+
+fn evaluateCall(
+    func_name: []const u8,
+    args_str: []const u8,
+    variables: *const std.StringHashMap([]const u8),
+    context: ConditionContext,
+) ConditionError!bool {
+    const trimmed_args = std.mem.trim(u8, args_str, " \t");
+    const has_args = trimmed_args.len > 0;
+
+    // 0-argument predicates reject unexpected arguments.
+    if (std.mem.eql(u8, func_name, "is_watching")) {
+        if (has_args) return ConditionError.InvalidSyntax;
+        return context.watch_mode;
+    } else if (std.mem.eql(u8, func_name, "is_dry_run")) {
+        if (has_args) return ConditionError.InvalidSyntax;
+        return context.dry_run;
+    } else if (std.mem.eql(u8, func_name, "is_verbose")) {
+        if (has_args) return ConditionError.InvalidSyntax;
+        return context.verbose;
+    } else if (std.mem.eql(u8, func_name, "is_macos")) {
+        if (has_args) return ConditionError.InvalidSyntax;
+        return builtin.os.tag == .macos;
+    } else if (std.mem.eql(u8, func_name, "is_linux")) {
+        if (has_args) return ConditionError.InvalidSyntax;
+        return builtin.os.tag == .linux;
+    } else if (std.mem.eql(u8, func_name, "is_windows")) {
+        if (has_args) return ConditionError.InvalidSyntax;
+        return builtin.os.tag == .windows;
+    } else if (std.mem.eql(u8, func_name, "is_unix")) {
+        if (has_args) return ConditionError.InvalidSyntax;
+        return switch (builtin.os.tag) {
+            .linux, .macos, .freebsd, .openbsd, .netbsd, .dragonfly => true,
+            else => false,
+        };
+    }
+
+    // Conditions that require arguments
+    if (!has_args) {
+        return ConditionError.MissingArgument;
+    }
+
+    if (std.mem.eql(u8, func_name, "env")) {
+        return evaluateEnv(trimmed_args, context);
+    } else if (std.mem.eql(u8, func_name, "exists")) {
+        return evaluateExists(trimmed_args, variables, context);
+    } else if (std.mem.eql(u8, func_name, "eq")) {
+        return evaluateEq(trimmed_args, variables, context, true);
+    } else if (std.mem.eql(u8, func_name, "neq")) {
+        return evaluateEq(trimmed_args, variables, context, false);
+    } else if (std.mem.eql(u8, func_name, "is_platform")) {
+        return evaluatePlatform(trimmed_args);
+    } else if (std.mem.eql(u8, func_name, "command")) {
+        return evaluateCommand(trimmed_args);
+    } else {
+        return ConditionError.UnknownFunction;
+    }
+}
+
+/// Lookup an environment variable via Jake's Environment (if provided) or OS env.
+fn lookupEnv(key: []const u8, context: ConditionContext) ?[]const u8 {
+    if (context.env) |env| {
+        return env.get(key);
+    }
+    return compat.getenv(key);
 }
 
 /// env(VAR) - returns true if environment variable is set and non-empty
-fn evaluateEnv(args: []const u8) bool {
+fn evaluateEnv(args: []const u8, context: ConditionContext) bool {
     const var_name = stripQuotes(std.mem.trim(u8, args, " \t"));
 
-    if (getSystemEnv(var_name)) |value| {
+    if (lookupEnv(var_name, context)) |value| {
         return value.len > 0;
     }
     return false;
 }
 
-/// Cross-platform system environment variable lookup
+/// Cross-platform system environment variable lookup (kept for tests)
 fn getSystemEnv(key: []const u8) ?[]const u8 {
     return compat.getenv(key);
 }
 
 /// exists(path) - returns true if file or directory exists
-fn evaluateExists(args: []const u8, variables: *const std.StringHashMap([]const u8)) bool {
-    const path = expandVariablesSimple(stripQuotes(std.mem.trim(u8, args, " \t")), variables);
+fn evaluateExists(
+    args: []const u8,
+    variables: *const std.StringHashMap([]const u8),
+    context: ConditionContext,
+) bool {
+    const path = resolveValue(std.mem.trim(u8, args, " \t"), variables, context);
 
     // Empty path is never "existing"; some platforms (Windows) treat empty as "current dir"
     // and would return true, which is surprising for `exists("")`.
@@ -134,48 +273,78 @@ fn evaluateCommand(args: []const u8) bool {
     return system.commandExists(cmd_name);
 }
 
-/// eq(a, b) / neq(a, b) - string equality/inequality comparison
-fn evaluateEq(args: []const u8, variables: *const std.StringHashMap([]const u8), equal: bool) ConditionError!bool {
-    // Parse two comma-separated arguments
-    var it = std.mem.splitSequence(u8, args, ",");
-    const arg1_raw = it.next() orelse return ConditionError.MissingArgument;
-    const arg2_raw = it.next() orelse return ConditionError.MissingArgument;
+/// Split a 2-argument list on the first unquoted comma.
+fn splitTwoArgs(args: []const u8) ?struct { []const u8, []const u8 } {
+    var quote: ?u8 = null;
+    var i: usize = 0;
+    while (i < args.len) : (i += 1) {
+        const c = args[i];
+        if (quote) |q| {
+            if (c == '\\' and i + 1 < args.len) {
+                i += 1;
+            } else if (c == q) {
+                quote = null;
+            }
+        } else if (c == '"' or c == '\'') {
+            quote = c;
+        } else if (c == ',') {
+            return .{ args[0..i], args[i + 1 ..] };
+        }
+    }
+    return null;
+}
 
-    const arg1 = resolveValue(std.mem.trim(u8, arg1_raw, " \t"), variables);
-    const arg2 = resolveValue(std.mem.trim(u8, arg2_raw, " \t"), variables);
+/// eq(a, b) / neq(a, b) - string equality/inequality comparison
+fn evaluateEq(
+    args: []const u8,
+    variables: *const std.StringHashMap([]const u8),
+    context: ConditionContext,
+    equal: bool,
+) ConditionError!bool {
+    const split = splitTwoArgs(args) orelse return ConditionError.MissingArgument;
+
+    const arg1 = resolveValue(std.mem.trim(u8, split[0], " \t"), variables, context);
+    const arg2 = resolveValue(std.mem.trim(u8, split[1], " \t"), variables, context);
 
     const are_equal = std.mem.eql(u8, arg1, arg2);
     return if (equal) are_equal else !are_equal;
 }
 
-/// Resolve a value - handles environment variables, jake variables, and literals
-fn resolveValue(value: []const u8, variables: *const std.StringHashMap([]const u8)) []const u8 {
-    const stripped = stripQuotes(value);
+/// Resolve a value:
+/// - Quoted strings (`"foo"`, `'foo'`) are strict literals — never looked up as variables.
+/// - `$VAR` / `${VAR}` resolve via Jake's Environment (`.env` / `@export` / OS env).
+/// - `{{var}}` and unquoted identifiers resolve via Jake variables (falling back to literal text).
+fn resolveValue(
+    value: []const u8,
+    variables: *const std.StringHashMap([]const u8),
+    context: ConditionContext,
+) []const u8 {
+    if (isQuoted(value)) {
+        return value[1 .. value.len - 1];
+    }
 
     // Check if it's an environment variable reference: $VAR or ${VAR}
-    if (stripped.len > 0 and stripped[0] == '$') {
+    if (value.len > 0 and value[0] == '$') {
         var var_name: []const u8 = undefined;
-        if (stripped.len > 2 and stripped[1] == '{') {
-            // ${VAR} format
-            if (std.mem.indexOf(u8, stripped, "}")) |end| {
-                var_name = stripped[2..end];
+        if (value.len > 2 and value[1] == '{') {
+            if (std.mem.indexOf(u8, value, "}")) |end| {
+                var_name = value[2..end];
             } else {
-                return stripped;
+                return value;
             }
         } else {
-            // $VAR format
-            var_name = stripped[1..];
+            var_name = value[1..];
         }
 
-        if (getSystemEnv(var_name)) |env_val| {
+        if (lookupEnv(var_name, context)) |env_val| {
             return env_val;
         }
         return "";
     }
 
     // Check if it's a jake variable: {{var}}
-    if (stripped.len > 4 and std.mem.startsWith(u8, stripped, "{{") and std.mem.endsWith(u8, stripped, "}}")) {
-        const var_name = stripped[2 .. stripped.len - 2];
+    if (value.len > 4 and std.mem.startsWith(u8, value, "{{") and std.mem.endsWith(u8, value, "}}")) {
+        const var_name = value[2 .. value.len - 2];
         if (variables.get(var_name)) |val| {
             return val;
         }
@@ -183,31 +352,21 @@ fn resolveValue(value: []const u8, variables: *const std.StringHashMap([]const u
     }
 
     // Check jake variable as plain identifier
-    if (variables.get(stripped)) |val| {
+    if (variables.get(value)) |val| {
         return val;
     }
 
-    return stripped;
+    return value;
 }
 
-/// Simple variable expansion for paths - handles {{var}} pattern
-fn expandVariablesSimple(path: []const u8, variables: *const std.StringHashMap([]const u8)) []const u8 {
-    // For now, just handle the basic case of a plain variable reference
-    if (path.len > 4 and std.mem.startsWith(u8, path, "{{") and std.mem.endsWith(u8, path, "}}")) {
-        const var_name = path[2 .. path.len - 2];
-        if (variables.get(var_name)) |val| {
-            return val;
-        }
-    }
-    return path;
+fn isQuoted(s: []const u8) bool {
+    return s.len >= 2 and ((s[0] == '"' and s[s.len - 1] == '"') or (s[0] == '\'' and s[s.len - 1] == '\''));
 }
 
 /// Strip quotes from a string
 fn stripQuotes(s: []const u8) []const u8 {
-    if (s.len >= 2) {
-        if ((s[0] == '"' and s[s.len - 1] == '"') or (s[0] == '\'' and s[s.len - 1] == '\'')) {
-            return s[1 .. s.len - 1];
-        }
+    if (isQuoted(s)) {
+        return s[1 .. s.len - 1];
     }
     return s;
 }
@@ -230,6 +389,52 @@ test "bare true literal returns true" {
 
     const result = try evaluate("true", &variables, test_context);
     try std.testing.expect(result == true);
+}
+
+test "D8: logical operators !, &&, || and parentheses" {
+    var variables = std.StringHashMap([]const u8).init(std.testing.allocator);
+    defer variables.deinit();
+    try variables.put("env", "prod");
+
+    try std.testing.expectEqual(false, try evaluate("!true", &variables, test_context));
+    try std.testing.expectEqual(true, try evaluate("!false", &variables, test_context));
+    try std.testing.expectEqual(true, try evaluate("true && !false", &variables, test_context));
+    try std.testing.expectEqual(false, try evaluate("true && false", &variables, test_context));
+    try std.testing.expectEqual(true, try evaluate("false || true", &variables, test_context));
+    try std.testing.expectEqual(true, try evaluate("false && true || true", &variables, test_context));
+    try std.testing.expectEqual(false, try evaluate("false && (true || true)", &variables, test_context));
+    // Regression: is_macos() && is_linux() is always false on every OS.
+    try std.testing.expectEqual(false, try evaluate("is_macos() && is_linux()", &variables, test_context));
+    try std.testing.expectEqual(true, try evaluate("eq({{env}}, \"prod\") && !eq({{env}}, \"dev\")", &variables, test_context));
+    // Trailing garbage and args on 0-arg predicates must error.
+    try std.testing.expectError(ConditionError.InvalidSyntax, evaluate("true garbage", &variables, test_context));
+    try std.testing.expectError(ConditionError.InvalidSyntax, evaluate("is_macos(foo)", &variables, test_context));
+}
+
+test "D8: quoted literals in eq/neq do not expand as variables and allow commas" {
+    var variables = std.StringHashMap([]const u8).init(std.testing.allocator);
+    defer variables.deinit();
+    try variables.put("prod", "something_else");
+    try variables.put("mode", "prod");
+
+    // Quoted "prod" stays literal "prod", NOT expanded to "something_else".
+    try std.testing.expectEqual(true, try evaluate("eq({{mode}}, \"prod\")", &variables, test_context));
+    try std.testing.expectEqual(true, try evaluate("eq(\"a,b\", \"a,b\")", &variables, test_context));
+    try std.testing.expectEqual(false, try evaluate("eq(\"a,b\", \"a,c\")", &variables, test_context));
+}
+
+test "D8: env() and $VAR in conditions see Jake Environment (@dotenv/@export)" {
+    var variables = std.StringHashMap([]const u8).init(std.testing.allocator);
+    defer variables.deinit();
+
+    var env = env_mod.Environment.init(std.testing.allocator);
+    defer env.deinit();
+    try env.set("JAKE_COND_DOTENV_ONLY", "from_dotenv");
+
+    const ctx = ConditionContext{ .env = &env };
+    try std.testing.expectEqual(true, try evaluate("env(JAKE_COND_DOTENV_ONLY)", &variables, ctx));
+    try std.testing.expectEqual(true, try evaluate("eq($JAKE_COND_DOTENV_ONLY, \"from_dotenv\")", &variables, ctx));
+    try std.testing.expectEqual(false, try evaluate("!env(JAKE_COND_DOTENV_ONLY)", &variables, ctx));
 }
 
 test "bare false literal returns false" {

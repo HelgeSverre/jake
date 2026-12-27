@@ -70,6 +70,7 @@ pub const ParallelExecutor = struct {
     owns_cache: bool, // When false, caller is responsible for saving/merging
     shared_env: ?*const Environment = null,
     shared_hooks: ?*const HookRunner = null,
+    target_recipe_name: ?[]const u8 = null,
     color: color_mod.Color,
     theme: color_mod.Theme,
     ctx: Context,
@@ -218,6 +219,7 @@ pub const ParallelExecutor = struct {
 
     /// Build the dependency graph for a target recipe and all its dependencies
     pub fn buildGraph(self: *ParallelExecutor, target: []const u8) !void {
+        self.target_recipe_name = if (self.index.getRecipe(target)) |r| r.name else target;
         try self.addRecipeToGraph(target, null);
         try self.calculateInDegrees();
         try self.initializeReadyQueue();
@@ -727,6 +729,7 @@ pub const ParallelExecutor = struct {
             break :blk w;
         };
         defer worker.deinitWithoutSavingCache();
+        worker.target_recipe_name = self.target_recipe_name;
 
         if (worker_ctx.isCancelled()) {
             self.rememberError(ExecuteError.Cancelled);

@@ -54,14 +54,13 @@ pub const Environment = struct {
         self.allocated_strings.appendAssumeCapacity(value);
     }
 
-    /// Get an environment variable (checks local vars first, then system env)
+    /// Get an environment variable. Standard dotenv precedence (D4):
+    /// CLI/inherited system environment takes precedence over `.env`/`@export`.
     pub fn get(self: *const Environment, key: []const u8) ?[]const u8 {
-        // First check our local vars
-        if (self.vars.get(key)) |value| {
-            return value;
+        if (getSystemEnv(key)) |sys_val| {
+            return sys_val;
         }
-        // Fall back to system environment (cross-platform)
-        return getSystemEnv(key);
+        return self.vars.get(key);
     }
 
     /// Cross-platform system environment variable lookup
@@ -100,13 +99,14 @@ pub const Environment = struct {
             // Parse KEY=value
             if (std.mem.indexOfScalar(u8, trimmed, '=')) |eq_pos| {
                 const key = std.mem.trim(u8, trimmed[0..eq_pos], " \t");
-                var value = std.mem.trim(u8, trimmed[eq_pos + 1 ..], " \t");
+                const raw_val = std.mem.trim(u8, trimmed[eq_pos + 1 ..], " \t");
 
-                // Handle quoted values
-                value = stripQuotes(value);
-
-                // Handle escape sequences and variable expansion in value
-                const expanded = try self.expandInValue(value);
+                // Single-quoted values are strictly literal (no $VAR or escape expansion).
+                const is_single_quoted = raw_val.len >= 2 and raw_val[0] == '\'' and raw_val[raw_val.len - 1] == '\'';
+                const expanded = if (is_single_quoted)
+                    try self.allocator.dupe(u8, raw_val[1 .. raw_val.len - 1])
+                else
+                    try self.expandInValue(stripQuotes(raw_val));
                 errdefer self.allocator.free(expanded);
 
                 // Set the variable
@@ -257,10 +257,13 @@ pub const Environment = struct {
         };
         errdefer env_map.deinit();
 
-        // Overlay our custom variables
+        // Standard dotenv precedence (D4): inherited CLI/shell environment wins
+        // over `.env` / `@export` defaults; only fill variables not already set.
         var iter = self.vars.iterator();
         while (iter.next()) |entry| {
-            try env_map.put(entry.key_ptr.*, entry.value_ptr.*);
+            if (env_map.get(entry.key_ptr.*) == null) {
+                try env_map.put(entry.key_ptr.*, entry.value_ptr.*);
+            }
         }
 
         return env_map;
@@ -359,10 +362,10 @@ test "expand mixed syntax" {
     var env = Environment.init(std.testing.allocator);
     defer env.deinit();
 
-    try env.set("USER", "alice");
-    try env.set("HOME", "/home/alice");
+    try env.set("JAKE_TEST_USER", "alice");
+    try env.set("JAKE_TEST_HOME", "/home/alice");
 
-    const result = try env.expandCommand("User $USER lives at ${HOME}/data", std.testing.allocator);
+    const result = try env.expandCommand("User $JAKE_TEST_USER lives at ${JAKE_TEST_HOME}/data", std.testing.allocator);
     defer std.testing.allocator.free(result);
 
     try std.testing.expectEqualStrings("User alice lives at /home/alice/data", result);
@@ -603,12 +606,20 @@ test "double backslash in value produces single backslash" {
     defer env.deinit();
 
     const content =
-        \\PATH=C:\\Users\\Name
+        \\JAKE_WIN_PATH=C:\\Users\\Name
     ;
 
     try env.parseDotenv(content);
 
-    try std.testing.expectEqualStrings("C:\\Users\\Name", env.get("PATH").?);
+    try std.testing.expectEqualStrings("C:\\Users\\Name", env.get("JAKE_WIN_PATH").?);
+}
+
+test "single-quoted dotenv value stays strictly literal (D4)" {
+    var env = Environment.init(std.testing.allocator);
+    defer env.deinit();
+
+    try env.parseDotenv("BASE=expanded\nLITERAL='$BASE\\n'\n");
+    try std.testing.expectEqualStrings("$BASE\\n", env.get("LITERAL").?);
 }
 
 test "unknown escape sequence preserved" {

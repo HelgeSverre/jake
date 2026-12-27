@@ -223,18 +223,19 @@ task intellij-publish:
 @platform macos linux
 task sublime-install:
     @if exists(editors/sublime-jake/Jake.tmLanguage.json)
-        @platform macos
+        @if is_macos()
             mkdir -p ~/Library/Application\ Support/Sublime\ Text/Packages/Jake
             cp editors/sublime-jake/Jake.tmLanguage.json ~/Library/Application\ Support/Sublime\ Text/Packages/Jake/
             cp editors/sublime-jake/Comments.tmPreferences ~/Library/Application\ Support/Sublime\ Text/Packages/Jake/
             cp editors/sublime-jake/Jake.sublime-settings ~/Library/Application\ Support/Sublime\ Text/Packages/Jake/
             echo "Sublime Text syntax installed to ~/Library/Application Support/Sublime Text/Packages/Jake/"
-        @platform linux
+        @elif is_linux()
             mkdir -p ~/.config/sublime-text/Packages/Jake
             cp editors/sublime-jake/Jake.tmLanguage.json ~/.config/sublime-text/Packages/Jake/
             cp editors/sublime-jake/Comments.tmPreferences ~/.config/sublime-text/Packages/Jake/
             cp editors/sublime-jake/Jake.sublime-settings ~/.config/sublime-text/Packages/Jake/
             echo "Sublime Text syntax installed to ~/.config/sublime-text/Packages/Jake/"
+        @end
     @else
         echo "Sublime plugin not yet created at editors/sublime-jake/"
     @end
@@ -252,14 +253,15 @@ task sublime-run: [sublime-install]
 @desc "Uninstall Sublime Text syntax files"
 @platform macos linux
 task sublime-uninstall:
-    @platform macos
+    @if is_macos()
         @ignore
         rm -rf ~/Library/Application\ Support/Sublime\ Text/Packages/Jake
         echo "Sublime Text syntax uninstalled"
-    @platform linux
+    @elif is_linux()
         @ignore
         rm -rf ~/.config/sublime-text/Packages/Jake
         echo "Sublime Text syntax uninstalled"
+    @end
 
 # ============================================================================
 # Helix (macOS/Linux only - Helix config uses ~/.config)

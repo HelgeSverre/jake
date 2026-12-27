@@ -64,6 +64,7 @@ pub const Recipe = struct {
         each,
         ignore,
         launch,
+        cd,
     };
 
     /// Check if recipe is private (hidden from listings)
@@ -365,8 +366,9 @@ pub const Parser = struct {
     pending_default: bool,
     pending_doc_comment: ?[]const u8,
     pending_needs: std.ArrayListUnmanaged(NeedsRequirement),
-    pending_requires: std.ArrayListUnmanaged([]const u8),
     pending_timeout: ?u64,
+    pending_working_dir: ?[]const u8 = null,
+    pending_shell: ?[]const u8 = null,
 
     // Set when a top-level `@rooted` directive is parsed
     rooted: bool,
@@ -402,8 +404,9 @@ pub const Parser = struct {
             .pending_default = false,
             .pending_doc_comment = null,
             .pending_needs = .empty,
-            .pending_requires = .empty,
             .pending_timeout = null,
+            .pending_working_dir = null,
+            .pending_shell = null,
             .rooted = false,
         };
     }
@@ -437,7 +440,6 @@ pub const Parser = struct {
         self.pending_aliases.deinit(self.allocator);
         self.pending_only_os.deinit(self.allocator);
         self.pending_needs.deinit(self.allocator);
-        self.pending_requires.deinit(self.allocator);
     }
 
     fn advance(self: *Parser) void {
@@ -576,6 +578,8 @@ pub const Parser = struct {
         if (self.pending_aliases.items.len > 0) return "expected recipe after '@alias'";
         if (self.pending_only_os.items.len > 0) return "expected recipe after '@platform'";
         if (self.pending_needs.items.len > 0) return "expected recipe after '@needs'";
+        if (self.pending_working_dir != null) return "expected recipe after '@cd'";
+        if (self.pending_shell != null) return "expected recipe after '@shell'";
         return null;
     }
 
@@ -638,28 +642,43 @@ pub const Parser = struct {
         return self.pending_needs.toOwnedSlice(self.allocator) catch return ParseError.OutOfMemory;
     }
 
-    /// `@require FOO BAR` — required environment variables. Accumulated like
-    /// @needs and attached to the following recipe (recipe-scoped); a @require
-    /// with no following recipe is flushed as global (see parseJakefile).
+    fn consumePendingWorkingDir(self: *Parser) ?[]const u8 {
+        const wd = self.pending_working_dir;
+        self.pending_working_dir = null;
+        return wd;
+    }
+
+    fn consumePendingShell(self: *Parser) ?[]const u8 {
+        const sh = self.pending_shell;
+        self.pending_shell = null;
+        return sh;
+    }
+
+    /// Top-level `@require FOO BAR` — always a global directive validated on
+    /// execution. Use body-level `@require` inside a recipe for recipe-scoped
+    /// environment checks.
     fn parseRequireDirective(self: *Parser) ParseError!void {
+        try self.rejectDanglingDirective();
         self.advance(); // consume `require`
-        while (self.current.tag != .newline and self.current.tag != .eof) {
-            if (self.current.tag == .ident or self.current.tag == .string) {
+        var args: std.ArrayListUnmanaged([]const u8) = .empty;
+        errdefer args.deinit(self.allocator);
+        while (self.current.tag != .newline and self.current.tag != .eof and self.current.tag != .comment) {
+            if (self.isNameToken() or self.current.tag == .string) {
                 const name = if (self.current.tag == .string)
                     stripQuotes(self.slice(self.current))
                 else
                     self.slice(self.current);
-                self.pending_requires.append(self.allocator, name) catch return ParseError.OutOfMemory;
+                args.append(self.allocator, name) catch return ParseError.OutOfMemory;
             }
             self.advance();
         }
-    }
-
-    fn consumePendingRequires(self: *Parser) ParseError![]const []const u8 {
-        if (self.pending_requires.items.len == 0) {
-            return &[_][]const u8{};
-        }
-        return self.pending_requires.toOwnedSlice(self.allocator) catch return ParseError.OutOfMemory;
+        const owned_args = args.toOwnedSlice(self.allocator) catch return ParseError.OutOfMemory;
+        errdefer self.allocator.free(owned_args);
+        self.directives.append(self.allocator, .{
+            .kind = .require,
+            .args = owned_args,
+            .line = self.directive_line,
+        }) catch return ParseError.OutOfMemory;
     }
 
     /// Parse timeout value from string (e.g., "30s", "5m", "2h")
@@ -683,21 +702,19 @@ pub const Parser = struct {
             return ParseError.InvalidTimeoutValue;
         }
 
-        // Convert to seconds based on unit
+        // Convert to seconds based on unit (checked against overflow)
         const seconds: u64 = switch (unit) {
             's' => num,
-            'm' => num * 60,
-            'h' => num * 3600,
+            'm' => std.math.mul(u64, num, 60) catch return ParseError.InvalidTimeoutValue,
+            'h' => std.math.mul(u64, num, 3600) catch return ParseError.InvalidTimeoutValue,
             else => return ParseError.InvalidTimeoutFormat,
         };
 
         return seconds;
     }
 
-    /// Check if current token can be used as a name (identifier or keyword in name position).
-    /// Keywords like "default", "import", "as" etc. are valid as recipe/variable names.
-    fn isNameToken(self: *Parser) bool {
-        return switch (self.current.tag) {
+    fn isNameTag(tag: Token.Tag) bool {
+        return switch (tag) {
             .ident => true,
             // Allow keywords as names in identifier position
             .kw_default, .kw_import, .kw_as, .kw_if, .kw_elif, .kw_else, .kw_end => true,
@@ -705,8 +722,15 @@ pub const Parser = struct {
             .kw_needs, .kw_confirm, .kw_group, .kw_desc, .kw_platform, .kw_quiet, .kw_silent => true,
             .kw_hidden, .kw_export, .kw_alias, .kw_shell, .kw_cd, .kw_pre, .kw_post => true,
             .kw_on_error, .kw_timeout, .kw_ignore, .kw_each => true,
+            .kw_launch, .kw_before, .kw_after => true,
             else => false,
         };
+    }
+
+    /// Check if current token can be used as a name (identifier or keyword in name position).
+    /// Keywords like "default", "import", "as" etc. are valid as recipe/variable names.
+    fn isNameToken(self: *const Parser) bool {
+        return isNameTag(self.current.tag);
     }
 
     pub fn parseJakefile(self: *Parser) ParseError!Jakefile {
@@ -753,14 +777,6 @@ pub const Parser = struct {
         }
 
         try self.rejectDanglingDirective();
-
-        // A @require with no following recipe never got consumed by finalizeRecipe;
-        // flush it as a global directive (validated on any execution).
-        if (self.pending_requires.items.len > 0) {
-            const args = self.pending_requires.toOwnedSlice(self.allocator) catch return ParseError.OutOfMemory;
-            errdefer self.allocator.free(args);
-            self.directives.append(self.allocator, .{ .kind = .require, .args = args }) catch return ParseError.OutOfMemory;
-        }
 
         var result = Jakefile{
             .variables = &.{},
@@ -812,6 +828,8 @@ pub const Parser = struct {
             .kw_hidden => try self.parseHiddenDirective(),
             .kw_timeout => try self.parseTimeoutDirective(),
             .kw_needs => try self.parseNeedsDirective(),
+            .kw_cd => try self.parseCdPrefixDirective(),
+            .kw_shell => try self.parseShellPrefixDirective(),
             .kw_pre, .kw_post => {
                 try self.rejectDanglingDirective();
                 try self.parseGlobalHookDirective();
@@ -828,9 +846,13 @@ pub const Parser = struct {
                 self.setError("expected directive name after '@'", null);
                 return ParseError.UnexpectedToken;
             },
-            .kw_dotenv, .kw_export => {
+            .kw_dotenv => {
                 try self.rejectDanglingDirective();
                 try self.parseGenericDirective();
+            },
+            .kw_export => {
+                try self.rejectDanglingDirective();
+                try self.parseExportDirective();
             },
             .kw_rooted => {
                 try self.rejectDanglingDirective();
@@ -865,8 +887,8 @@ pub const Parser = struct {
 
     fn parseAliasDirective(self: *Parser) ParseError!void {
         self.advance();
-        while (self.current.tag != .newline and self.current.tag != .eof) {
-            if (self.current.tag == .ident) {
+        while (self.current.tag != .newline and self.current.tag != .eof and self.current.tag != .comment) {
+            if (self.isNameToken()) {
                 self.pending_aliases.append(self.allocator, self.slice(self.current)) catch return ParseError.OutOfMemory;
             }
             self.advance();
@@ -875,7 +897,7 @@ pub const Parser = struct {
 
     fn parseGroupDirective(self: *Parser) ParseError!void {
         self.advance();
-        if (self.current.tag == .ident or self.current.tag == .string) {
+        if (self.isNameToken() or self.current.tag == .string) {
             self.pending_group = stripQuotes(self.slice(self.current));
             self.advance();
         }
@@ -895,7 +917,7 @@ pub const Parser = struct {
             const desc_start = self.current.loc.start;
             self.skipToEndOfLine();
             const desc_end = self.current.loc.start;
-            const desc = std.mem.trim(u8, self.source[desc_start..desc_end], " \t");
+            const desc = std.mem.trim(u8, self.source[desc_start..desc_end], " \t\r");
             if (desc.len > 0) {
                 self.pending_description = desc;
             }
@@ -907,11 +929,33 @@ pub const Parser = struct {
 
     fn parsePlatformDirective(self: *Parser) ParseError!void {
         self.advance();
-        while (self.current.tag != .newline and self.current.tag != .eof) {
-            if (self.current.tag == .ident) {
+        while (self.current.tag != .newline and self.current.tag != .eof and self.current.tag != .comment) {
+            if (self.isNameToken()) {
                 self.pending_only_os.append(self.allocator, self.slice(self.current)) catch return ParseError.OutOfMemory;
             }
             self.advance();
+        }
+    }
+
+    fn parseCdPrefixDirective(self: *Parser) ParseError!void {
+        self.advance();
+        const path_start = self.current.loc.start;
+        self.skipToEndOfLine();
+        const path_end = self.current.loc.start;
+        const dir = stripQuotes(std.mem.trim(u8, self.source[path_start..path_end], " \t\r"));
+        if (dir.len > 0) {
+            self.pending_working_dir = dir;
+        }
+    }
+
+    fn parseShellPrefixDirective(self: *Parser) ParseError!void {
+        self.advance();
+        const shell_start = self.current.loc.start;
+        self.skipToEndOfLine();
+        const shell_end = self.current.loc.start;
+        const sh = stripQuotes(std.mem.trim(u8, self.source[shell_start..shell_end], " \t\r"));
+        if (sh.len > 0) {
+            self.pending_shell = sh;
         }
     }
 
@@ -978,8 +1022,8 @@ pub const Parser = struct {
     fn parseNeedsDirective(self: *Parser) ParseError!void {
         self.advance();
 
-        while (self.current.tag != .newline and self.current.tag != .eof) {
-            if (self.current.tag == .ident or self.current.tag == .string) {
+        while (self.current.tag != .newline and self.current.tag != .eof and self.current.tag != .comment) {
+            if (self.isNameToken() or self.current.tag == .string) {
                 const cmd = if (self.current.tag == .string)
                     stripQuotes(self.slice(self.current))
                 else
@@ -996,7 +1040,7 @@ pub const Parser = struct {
 
                 if (self.current.tag == .arrow) {
                     self.advance();
-                    if (self.current.tag == .ident) {
+                    if (self.isNameToken()) {
                         install_task = self.slice(self.current);
                         self.advance();
                     }
@@ -1057,11 +1101,18 @@ pub const Parser = struct {
         }
     }
 
-    /// Top-level `@on_error cmd...` — global error hook that runs whenever
-    /// any recipe fails. Use body-level `@on_error` inside a recipe to attach
-    /// a recipe-specific error handler.
+    /// Top-level `@on_error cmd...` (global) or `@on_error recipe: cmd...`
+    /// (targeted to a specific recipe). Body-level `@on_error` inside a recipe
+    /// attaches directly to that recipe.
     fn parseOnErrorDirective(self: *Parser) ParseError!void {
         self.advance();
+
+        var target_recipe: ?[]const u8 = null;
+        if (self.isNameToken() and self.current.loc.end < self.source.len and self.source[self.current.loc.end] == ':') {
+            target_recipe = self.slice(self.current);
+            self.advance();
+            if (self.current.tag == .colon) self.advance();
+        }
 
         const cmd_start = self.current.loc.start;
         self.skipToEndOfLine();
@@ -1071,18 +1122,60 @@ pub const Parser = struct {
         self.global_on_error_hooks.append(self.allocator, .{
             .command = command,
             .kind = .on_error,
-            .recipe_name = null,
+            .recipe_name = target_recipe,
             .line = self.directive_line,
         }) catch return ParseError.OutOfMemory;
     }
 
-    /// `@dotenv`, `@require`, `@export` — directives that collect free-form
-    /// arguments until end of line.
+    /// `@export KEY = VALUE`, `@export KEY=VALUE`, or `@export VAR` (exports an
+    /// existing Jakefile variable). Captures the raw RHS verbatim so numbers,
+    /// `$PATH:./bin`, paths, and quoted values are preserved instead of dropped.
+    fn parseExportDirective(self: *Parser) ParseError!void {
+        self.advance(); // consume `export`
+        const raw_start = self.current.loc.start;
+        self.skipToEndOfLine();
+        const raw_end = self.current.loc.start;
+        const raw = std.mem.trim(u8, self.source[raw_start..raw_end], " \t\r");
+
+        var args: std.ArrayListUnmanaged([]const u8) = .empty;
+        errdefer args.deinit(self.allocator);
+
+        if (raw.len > 0) {
+            const unquoted_outer = stripQuotes(raw);
+            if (std.mem.indexOfScalar(u8, unquoted_outer, '=')) |eq_pos| {
+                const key = std.mem.trim(u8, unquoted_outer[0..eq_pos], " \t");
+                const val = std.mem.trim(u8, unquoted_outer[eq_pos + 1 ..], " \t");
+                if (key.len > 0) {
+                    args.append(self.allocator, key) catch return ParseError.OutOfMemory;
+                    args.append(self.allocator, "=") catch return ParseError.OutOfMemory;
+                    args.append(self.allocator, val) catch return ParseError.OutOfMemory;
+                }
+            } else {
+                // Space-separated `@export KEY VALUE` or single `@export VAR`.
+                var parts = std.mem.tokenizeAny(u8, raw, " \t");
+                if (parts.next()) |first| {
+                    args.append(self.allocator, stripQuotes(first)) catch return ParseError.OutOfMemory;
+                    const rest = std.mem.trim(u8, parts.rest(), " \t");
+                    if (rest.len > 0) {
+                        args.append(self.allocator, rest) catch return ParseError.OutOfMemory;
+                    }
+                }
+            }
+        }
+
+        const owned_args = args.toOwnedSlice(self.allocator) catch return ParseError.OutOfMemory;
+        errdefer self.allocator.free(owned_args);
+        self.directives.append(self.allocator, .{
+            .kind = .@"export",
+            .args = owned_args,
+            .line = self.directive_line,
+        }) catch return ParseError.OutOfMemory;
+    }
+
+    /// `@dotenv` — directive that collects file path arguments until end of line.
     fn parseGenericDirective(self: *Parser) ParseError!void {
         const kind: Directive.Kind = switch (self.current.tag) {
             .kw_dotenv => .dotenv,
-            .kw_require => .require,
-            .kw_export => .@"export",
             else => unreachable, // dispatcher restricts the tags reaching here
         };
 
@@ -1090,8 +1183,8 @@ pub const Parser = struct {
 
         var args: std.ArrayListUnmanaged([]const u8) = .empty;
         errdefer args.deinit(self.allocator);
-        while (self.current.tag != .newline and self.current.tag != .eof) {
-            if (self.current.tag == .ident or self.current.tag == .string or self.current.tag == .glob_pattern) {
+        while (self.current.tag != .newline and self.current.tag != .eof and self.current.tag != .comment) {
+            if (self.isNameToken() or self.current.tag == .string or self.current.tag == .glob_pattern) {
                 args.append(self.allocator, self.slice(self.current)) catch return ParseError.OutOfMemory;
             }
             self.advance();
@@ -1135,7 +1228,7 @@ pub const Parser = struct {
         var prefix: ?[]const u8 = null;
         if (self.current.tag == .kw_as) {
             self.advance();
-            if (self.current.tag == .ident) {
+            if (self.isNameToken()) {
                 prefix = self.slice(self.current);
                 self.advance();
             } else {
@@ -1166,6 +1259,51 @@ pub const Parser = struct {
         }) catch return ParseError.OutOfMemory;
     }
 
+    fn parseParamList(self: *Parser, params: *std.ArrayListUnmanaged(Recipe.Param)) ParseError!void {
+        while (self.isNameToken()) {
+            const param_name = self.slice(self.current);
+            self.advance();
+            var default: ?[]const u8 = null;
+            if (self.current.tag == .equals) {
+                self.advance();
+                if (self.current.tag == .string or self.isNameToken() or self.current.tag == .number or self.current.tag == .glob_pattern) {
+                    default = stripQuotes(self.slice(self.current));
+                    self.advance();
+                } else {
+                    self.setError("expected parameter default value after '='", null);
+                    return ParseError.UnexpectedToken;
+                }
+            }
+            params.append(self.allocator, .{ .name = param_name, .default = default }) catch return ParseError.OutOfMemory;
+        }
+    }
+
+    fn parseDependencyList(self: *Parser, deps: *std.ArrayListUnmanaged([]const u8)) ParseError!void {
+        if (self.current.tag == .l_bracket) {
+            self.advance();
+            while (self.current.tag != .r_bracket and self.current.tag != .newline and self.current.tag != .eof) {
+                if (self.isNameToken() or self.current.tag == .glob_pattern) {
+                    deps.append(self.allocator, self.slice(self.current)) catch return ParseError.OutOfMemory;
+                }
+                self.advance();
+                if (self.current.tag == .comma) self.advance();
+            }
+            if (self.current.tag != .r_bracket) {
+                self.setError("expected ']' to close dependency list", .r_bracket);
+                return ParseError.UnexpectedToken;
+            }
+            self.advance();
+        } else {
+            while (self.current.tag != .newline and self.current.tag != .eof and self.current.tag != .comment) {
+                if (self.isNameToken() or self.current.tag == .glob_pattern) {
+                    deps.append(self.allocator, self.slice(self.current)) catch return ParseError.OutOfMemory;
+                }
+                self.advance();
+                if (self.current.tag == .comma) self.advance();
+            }
+        }
+    }
+
     fn parseVariableOrRecipe(self: *Parser) ParseError!void {
         const name_tok = self.current;
         const name = self.slice(name_tok);
@@ -1175,13 +1313,13 @@ pub const Parser = struct {
             try self.rejectDanglingDirective();
             // Variable assignment: name = value
             self.advance();
-            const value = switch (self.current.tag) {
-                .string, .ident, .glob_pattern, .number => self.slice(self.current),
-                .newline, .eof => "",
-                else => {
-                    self.setError("expected variable value", null);
-                    return ParseError.UnexpectedToken;
-                },
+            const value = if (self.current.tag == .string or self.isNameToken() or self.current.tag == .glob_pattern or self.current.tag == .number)
+                self.slice(self.current)
+            else if (self.current.tag == .newline or self.current.tag == .eof or self.current.tag == .comment)
+                ""
+            else {
+                self.setError("expected variable value", null);
+                return ParseError.UnexpectedToken;
             };
             if (value.len > 0) {
                 self.advance();
@@ -1191,8 +1329,8 @@ pub const Parser = struct {
                 .value = stripQuotes(value),
                 .line = name_tok.loc.line,
             }) catch return ParseError.OutOfMemory;
-        } else if (self.current.tag == .colon) {
-            // Simple recipe: name: [deps]
+        } else if (self.current.tag == .colon or self.isNameToken()) {
+            // Simple recipe: name [params...]: [deps]
             try self.parseSimpleRecipe(name, name_tok.loc);
         } else {
             self.setError("expected '=' for variable assignment or ':' for recipe definition", null);
@@ -1214,6 +1352,7 @@ pub const Parser = struct {
         pre_hooks: *std.ArrayListUnmanaged(Hook),
         post_hooks: *std.ArrayListUnmanaged(Hook),
         on_error_hooks: *std.ArrayListUnmanaged(Hook),
+        requires: *std.ArrayListUnmanaged([]const u8),
         shell: ?[]const u8 = null,
         working_dir: ?[]const u8 = null,
     };
@@ -1228,7 +1367,8 @@ pub const Parser = struct {
         errdefer self.allocator.free(only_os);
         const needs = try self.consumePendingNeeds();
         errdefer self.allocator.free(needs);
-        const requires = try self.consumePendingRequires();
+
+        const requires = info.requires.toOwnedSlice(self.allocator) catch return ParseError.OutOfMemory;
         errdefer self.allocator.free(requires);
 
         const owned_deps: []const []const u8 = if (info.deps) |d|
@@ -1258,6 +1398,9 @@ pub const Parser = struct {
         const owned_on_error_hooks = info.on_error_hooks.toOwnedSlice(self.allocator) catch return ParseError.OutOfMemory;
         errdefer self.allocator.free(owned_on_error_hooks);
 
+        const pending_shell = self.consumePendingShell();
+        const pending_wd = self.consumePendingWorkingDir();
+
         self.recipes.append(self.allocator, .{
             .name = info.name,
             .loc = info.name_loc,
@@ -1275,8 +1418,8 @@ pub const Parser = struct {
             .aliases = aliases,
             .group = self.consumePendingGroup(),
             .description = self.consumePendingDescription(),
-            .shell = info.shell,
-            .working_dir = info.working_dir,
+            .shell = info.shell orelse pending_shell,
+            .working_dir = info.working_dir orelse pending_wd,
             .only_os = only_os,
             .quiet = self.consumePendingQuiet(),
             .silent = self.consumePendingSilent(),
@@ -1314,9 +1457,11 @@ pub const Parser = struct {
         pre_hooks: *std.ArrayListUnmanaged(Hook),
         post_hooks: *std.ArrayListUnmanaged(Hook),
         on_error_hooks: *std.ArrayListUnmanaged(Hook),
+        requires: *std.ArrayListUnmanaged([]const u8),
         working_dir: *?[]const u8,
         shell: *?[]const u8,
     ) ParseError!void {
+        _ = working_dir;
         while (true) {
             // Skip blank lines that appear between commands so recipe bodies
             // can use vertical whitespace for grouping. Without this, a blank
@@ -1332,6 +1477,49 @@ pub const Parser = struct {
             if (self.current.tag == .at) {
                 at_pos = self.current.loc.start;
                 self.advance();
+
+                // Reject known top-level / prefix-only directives misplaced in a
+                // recipe body so typos and wrong-scope metadata don't leak to /bin/sh.
+                switch (self.current.tag) {
+                    .kw_desc,
+                    .kw_group,
+                    .kw_alias,
+                    .kw_timeout,
+                    .kw_quiet,
+                    .kw_silent,
+                    .kw_hidden,
+                    .kw_platform,
+                    .kw_default,
+                    .kw_dotenv,
+                    .kw_import,
+                    .kw_rooted,
+                    .kw_before,
+                    .kw_after,
+                    .kw_export,
+                    => {
+                        self.setError("directive must be placed at top level or before the recipe header, not inside a recipe body", null);
+                        return ParseError.InvalidSyntax;
+                    },
+                    else => {},
+                }
+
+                // Body-level `@require VAR1 VAR2` — recipe-scoped required env vars.
+                if (self.current.tag == .kw_require) {
+                    self.advance();
+                    while (self.current.tag != .newline and self.current.tag != .eof and self.current.tag != .comment) {
+                        if (self.isNameToken() or self.current.tag == .string) {
+                            const var_name = if (self.current.tag == .string)
+                                stripQuotes(self.slice(self.current))
+                            else
+                                self.slice(self.current);
+                            requires.append(self.allocator, var_name) catch return ParseError.OutOfMemory;
+                        }
+                        self.advance();
+                    }
+                    if (self.current.tag == .comment) self.skipToEndOfLine();
+                    if (self.current.tag == .newline) self.advance();
+                    continue;
+                }
 
                 // Check for @pre / @post / @on_error hook
                 if (self.current.tag == .kw_pre or self.current.tag == .kw_post or self.current.tag == .kw_on_error) {
@@ -1366,20 +1554,7 @@ pub const Parser = struct {
                     continue;
                 }
 
-                // Check for @cd directive
-                if (self.current.tag == .kw_cd) {
-                    self.advance();
-                    const path_start = self.current.loc.start;
-                    while (self.current.tag != .newline and self.current.tag != .eof) {
-                        self.advance();
-                    }
-                    const path_end = self.current.loc.start;
-                    working_dir.* = stripQuotes(std.mem.trim(u8, self.source[path_start..path_end], " \t"));
-                    if (self.current.tag == .newline) self.advance();
-                    continue;
-                }
-
-                // Check for @shell directive
+                // Check for @shell directive (recipe-wide shell property)
                 if (self.current.tag == .kw_shell) {
                     self.advance();
                     const shell_start = self.current.loc.start;
@@ -1387,13 +1562,14 @@ pub const Parser = struct {
                         self.advance();
                     }
                     const shell_end = self.current.loc.start;
-                    shell.* = stripQuotes(std.mem.trim(u8, self.source[shell_start..shell_end], " \t"));
+                    shell.* = stripQuotes(std.mem.trim(u8, self.source[shell_start..shell_end], " \t\r"));
                     if (self.current.tag == .newline) self.advance();
                     continue;
                 }
 
-                // Other directives
+                // Command-level body directives (including sequential @cd)
                 directive = switch (self.current.tag) {
+                    .kw_cd => .cd,
                     .kw_cache => .cache,
                     .kw_needs => .needs,
                     .kw_confirm => .confirm,
@@ -1405,7 +1581,7 @@ pub const Parser = struct {
                     .kw_each => .each,
                     .kw_ignore => .ignore,
                     .kw_launch => .launch,
-                    else => null, // Unknown directive
+                    else => null, // Unknown @word -> silent shell command (e.g. @echo)
                 };
             }
 
@@ -1438,41 +1614,28 @@ pub const Parser = struct {
                 cmd_end = self.current.loc.start;
             }
 
-            commands.append(self.allocator, .{
-                .line = std.mem.trim(u8, self.source[cmd_start..cmd_end], " \t\r"),
-                .directive = directive,
-            }) catch return ParseError.OutOfMemory;
+            const line_text = std.mem.trim(u8, self.source[cmd_start..cmd_end], " \t\r");
+            if (directive != null or line_text.len > 0) {
+                commands.append(self.allocator, .{
+                    .line = line_text,
+                    .directive = directive,
+                }) catch return ParseError.OutOfMemory;
+            }
 
             if (self.current.tag == .newline) self.advance();
         }
     }
 
     fn parseSimpleRecipe(self: *Parser, name: []const u8, name_loc: Token.Loc) ParseError!void {
+        var params: std.ArrayListUnmanaged(Recipe.Param) = .empty;
+        errdefer params.deinit(self.allocator);
+        try self.parseParamList(&params);
+
         _ = try self.expectWithMessage(.colon, "expected ':' after recipe name");
 
         var deps: std.ArrayListUnmanaged([]const u8) = .empty;
         errdefer deps.deinit(self.allocator);
-
-        // Parse dependencies (can be identifiers or paths like dist/app.js)
-        if (self.current.tag == .l_bracket) {
-            self.advance();
-            while (self.current.tag != .r_bracket and self.current.tag != .eof) {
-                if (self.isNameToken() or self.current.tag == .glob_pattern) {
-                    deps.append(self.allocator, self.slice(self.current)) catch return ParseError.OutOfMemory;
-                }
-                self.advance();
-                if (self.current.tag == .comma) self.advance();
-            }
-            if (self.current.tag == .r_bracket) self.advance();
-        } else {
-            while (self.current.tag != .newline and self.current.tag != .eof) {
-                if (self.isNameToken() or self.current.tag == .glob_pattern) {
-                    deps.append(self.allocator, self.slice(self.current)) catch return ParseError.OutOfMemory;
-                }
-                self.advance();
-                if (self.current.tag == .comma) self.advance();
-            }
-        }
+        try self.parseDependencyList(&deps);
 
         try self.skipNewlines();
 
@@ -1481,24 +1644,28 @@ pub const Parser = struct {
         var pre_hooks: std.ArrayListUnmanaged(Hook) = .empty;
         var post_hooks: std.ArrayListUnmanaged(Hook) = .empty;
         var on_error_hooks: std.ArrayListUnmanaged(Hook) = .empty;
+        var requires: std.ArrayListUnmanaged([]const u8) = .empty;
         errdefer commands.deinit(self.allocator);
         errdefer pre_hooks.deinit(self.allocator);
         errdefer post_hooks.deinit(self.allocator);
         errdefer on_error_hooks.deinit(self.allocator);
+        errdefer requires.deinit(self.allocator);
         var working_dir: ?[]const u8 = null;
         var shell: ?[]const u8 = null;
 
-        try self.parseRecipeBody(name, &commands, &pre_hooks, &post_hooks, &on_error_hooks, &working_dir, &shell);
+        try self.parseRecipeBody(name, &commands, &pre_hooks, &post_hooks, &on_error_hooks, &requires, &working_dir, &shell);
 
         try self.finalizeRecipe(.{
             .name = name,
             .name_loc = name_loc,
             .kind = .simple,
             .deps = &deps,
+            .params = &params,
             .commands = &commands,
             .pre_hooks = &pre_hooks,
             .post_hooks = &post_hooks,
             .on_error_hooks = &on_error_hooks,
+            .requires = &requires,
             .shell = shell,
             .working_dir = working_dir,
         });
@@ -1521,45 +1688,13 @@ pub const Parser = struct {
         errdefer params.deinit(self.allocator);
         errdefer deps.deinit(self.allocator);
 
-        // Parse parameters (name=default). Accept reserved keywords as param
-        // names (issue #23): a param name is an unambiguous position where a
-        // directive keyword can never appear, so treat them as identifiers.
-        while (self.isNameToken()) {
-            const param_name = self.slice(self.current);
-            self.advance();
-            var default: ?[]const u8 = null;
-            if (self.current.tag == .equals) {
-                self.advance();
-                if (self.current.tag == .string or self.current.tag == .ident) {
-                    default = stripQuotes(self.slice(self.current));
-                    self.advance();
-                }
-            }
-            params.append(self.allocator, .{ .name = param_name, .default = default }) catch return ParseError.OutOfMemory;
-        }
+        // Parse parameters (name=default).
+        try self.parseParamList(&params);
 
         _ = try self.expectWithMessage(.colon, "expected ':' after task name");
 
         // Parse dependencies (can be identifiers or paths like dist/app.js)
-        if (self.current.tag == .l_bracket) {
-            self.advance();
-            while (self.current.tag != .r_bracket and self.current.tag != .eof) {
-                if (self.isNameToken() or self.current.tag == .glob_pattern) {
-                    deps.append(self.allocator, self.slice(self.current)) catch return ParseError.OutOfMemory;
-                }
-                self.advance();
-                if (self.current.tag == .comma) self.advance();
-            }
-            if (self.current.tag == .r_bracket) self.advance();
-        } else {
-            while (self.current.tag != .newline and self.current.tag != .eof) {
-                if (self.isNameToken() or self.current.tag == .glob_pattern) {
-                    deps.append(self.allocator, self.slice(self.current)) catch return ParseError.OutOfMemory;
-                }
-                self.advance();
-                if (self.current.tag == .comma) self.advance();
-            }
-        }
+        try self.parseDependencyList(&deps);
 
         try self.skipNewlines();
 
@@ -1568,14 +1703,16 @@ pub const Parser = struct {
         var pre_hooks: std.ArrayListUnmanaged(Hook) = .empty;
         var post_hooks: std.ArrayListUnmanaged(Hook) = .empty;
         var on_error_hooks: std.ArrayListUnmanaged(Hook) = .empty;
+        var requires: std.ArrayListUnmanaged([]const u8) = .empty;
         errdefer commands.deinit(self.allocator);
         errdefer pre_hooks.deinit(self.allocator);
         errdefer post_hooks.deinit(self.allocator);
         errdefer on_error_hooks.deinit(self.allocator);
+        errdefer requires.deinit(self.allocator);
         var working_dir: ?[]const u8 = null;
         var shell: ?[]const u8 = null;
 
-        try self.parseRecipeBody(name, &commands, &pre_hooks, &post_hooks, &on_error_hooks, &working_dir, &shell);
+        try self.parseRecipeBody(name, &commands, &pre_hooks, &post_hooks, &on_error_hooks, &requires, &working_dir, &shell);
 
         try self.finalizeRecipe(.{
             .name = name,
@@ -1587,6 +1724,7 @@ pub const Parser = struct {
             .pre_hooks = &pre_hooks,
             .post_hooks = &post_hooks,
             .on_error_hooks = &on_error_hooks,
+            .requires = &requires,
             .shell = shell,
             .working_dir = working_dir,
         });
@@ -1642,14 +1780,16 @@ pub const Parser = struct {
         var pre_hooks: std.ArrayListUnmanaged(Hook) = .empty;
         var post_hooks: std.ArrayListUnmanaged(Hook) = .empty;
         var on_error_hooks: std.ArrayListUnmanaged(Hook) = .empty;
+        var requires: std.ArrayListUnmanaged([]const u8) = .empty;
         errdefer commands.deinit(self.allocator);
         errdefer pre_hooks.deinit(self.allocator);
         errdefer post_hooks.deinit(self.allocator);
         errdefer on_error_hooks.deinit(self.allocator);
+        errdefer requires.deinit(self.allocator);
         var working_dir: ?[]const u8 = null;
         var shell: ?[]const u8 = null;
 
-        try self.parseRecipeBody(output, &commands, &pre_hooks, &post_hooks, &on_error_hooks, &working_dir, &shell);
+        try self.parseRecipeBody(output, &commands, &pre_hooks, &post_hooks, &on_error_hooks, &requires, &working_dir, &shell);
 
         // Use output as both recipe name and output path.
         try self.finalizeRecipe(.{
@@ -1662,6 +1802,7 @@ pub const Parser = struct {
             .pre_hooks = &pre_hooks,
             .post_hooks = &post_hooks,
             .on_error_hooks = &on_error_hooks,
+            .requires = &requires,
             .shell = shell,
             .working_dir = working_dir,
         });
@@ -1669,8 +1810,8 @@ pub const Parser = struct {
 
     fn isFileDependencyToken(self: *const Parser, token: Token) bool {
         _ = self;
-        return switch (token.tag) {
-            .ident, .number, .glob_pattern, .l_bracket, .r_bracket => true,
+        return isNameTag(token.tag) or switch (token.tag) {
+            .number, .glob_pattern, .l_bracket, .r_bracket => true,
             else => false,
         };
     }
@@ -3061,10 +3202,10 @@ test "parse complete jakefile" {
     defer jakefile.deinit(std.testing.allocator);
 
     try std.testing.expectEqual(@as(usize, 1), jakefile.variables.len);
-    // Only @dotenv is global; `@require node npm` is recipe-scoped to `build`.
-    try std.testing.expectEqual(@as(usize, 1), jakefile.directives.len);
+    // Both @dotenv and top-level @require are global directives (D2).
+    try std.testing.expectEqual(@as(usize, 2), jakefile.directives.len);
     try std.testing.expectEqual(@as(usize, 3), jakefile.recipes.len);
-    try std.testing.expectEqual(@as(usize, 2), jakefile.recipes[0].requires.len);
+    try std.testing.expectEqual(@as(usize, 0), jakefile.recipes[0].requires.len);
     try std.testing.expect(jakefile.recipes[2].is_default);
 }
 
@@ -3877,9 +4018,10 @@ test "parse @cd directive in task recipe" {
     try std.testing.expectEqual(@as(usize, 1), jakefile.recipes.len);
     const recipe = jakefile.recipes[0];
     try std.testing.expectEqualStrings("build", recipe.name);
-    try std.testing.expectEqualStrings("./packages/frontend", recipe.working_dir.?);
-    try std.testing.expectEqual(@as(usize, 1), recipe.commands.len);
-    try std.testing.expectEqualStrings("npm run build", recipe.commands[0].line);
+    try std.testing.expectEqual(@as(usize, 2), recipe.commands.len);
+    try std.testing.expectEqual(Recipe.CommandDirective.cd, recipe.commands[0].directive.?);
+    try std.testing.expectEqualStrings("cd ./packages/frontend", recipe.commands[0].line);
+    try std.testing.expectEqualStrings("npm run build", recipe.commands[1].line);
 }
 
 test "parse @shell directive in task recipe" {
@@ -3916,11 +4058,11 @@ test "parse @cd and @shell together in task recipe" {
     try std.testing.expectEqual(@as(usize, 1), jakefile.recipes.len);
     const recipe = jakefile.recipes[0];
     try std.testing.expectEqualStrings("build", recipe.name);
-    try std.testing.expectEqualStrings("./packages/frontend", recipe.working_dir.?);
     try std.testing.expectEqualStrings("bash", recipe.shell.?);
-    try std.testing.expectEqual(@as(usize, 2), recipe.commands.len);
-    try std.testing.expectEqualStrings("npm run build", recipe.commands[0].line);
-    try std.testing.expectEqualStrings("npm run test", recipe.commands[1].line);
+    try std.testing.expectEqual(@as(usize, 3), recipe.commands.len);
+    try std.testing.expectEqual(Recipe.CommandDirective.cd, recipe.commands[0].directive.?);
+    try std.testing.expectEqualStrings("npm run build", recipe.commands[1].line);
+    try std.testing.expectEqualStrings("npm run test", recipe.commands[2].line);
 }
 
 test "parse @shell with quoted path" {
@@ -3953,8 +4095,9 @@ test "parse @cd directive in simple recipe" {
     try std.testing.expectEqual(@as(usize, 1), jakefile.recipes.len);
     const recipe = jakefile.recipes[0];
     try std.testing.expectEqualStrings("build", recipe.name);
-    try std.testing.expectEqualStrings("./src", recipe.working_dir.?);
-    try std.testing.expectEqual(@as(usize, 1), recipe.commands.len);
+    try std.testing.expectEqual(@as(usize, 2), recipe.commands.len);
+    try std.testing.expectEqual(Recipe.CommandDirective.cd, recipe.commands[0].directive.?);
+    try std.testing.expectEqualStrings("cd ./src", recipe.commands[0].line);
 }
 
 test "parse @shell directive in simple recipe" {
@@ -3986,8 +4129,9 @@ test "parse @cd directive in file recipe" {
 
     try std.testing.expectEqual(@as(usize, 1), jakefile.recipes.len);
     const recipe = jakefile.recipes[0];
-    try std.testing.expectEqualStrings("./frontend", recipe.working_dir.?);
-    try std.testing.expectEqual(@as(usize, 1), recipe.commands.len);
+    try std.testing.expectEqual(@as(usize, 2), recipe.commands.len);
+    try std.testing.expectEqual(Recipe.CommandDirective.cd, recipe.commands[0].directive.?);
+    try std.testing.expectEqualStrings("cd ./frontend", recipe.commands[0].line);
 }
 
 test "parse doc comment before recipe" {
@@ -4435,7 +4579,7 @@ test "parser allocation failures and pending metadata lifecycle" {
     const sources = [_][]const u8{
         "@alias short\n@group build\n@desc \"Build\"\n@platform linux macos\n@needs zig\n",
         "@require HOME PATH\n",
-        "name = \"value\"\n@import \"lib.jake\" as lib\n@alias short\n@needs zig\n@require HOME\ntask build target=\"debug\": [prepare]\n    echo {{target}}\ntask prepare:\n    echo ready\n",
+        "name = \"value\"\n@import \"lib.jake\" as lib\n@alias short\n@needs zig\ntask build target=\"debug\": [prepare]\n    @require HOME\n    echo {{target}}\ntask prepare:\n    echo ready\n",
         "task valid:\n    echo ready\n@default\n",
     };
     // sources[0] and sources[3] both end with a directive and no recipe to
@@ -4444,4 +4588,74 @@ test "parser allocation failures and pending metadata lifecycle" {
         const valid = i != 0 and i != 3;
         try std.testing.checkAllAllocationFailures(std.testing.allocator, checkParserAllocationLifecycle, .{ source, valid });
     }
+}
+
+test "D1-D10: misplaced prefix directives inside recipe body are rejected" {
+    const bad_cases = [_][]const u8{
+        "task a:\n    @desc \"oops\"\n    echo hi\n",
+        "task a:\n    @quiet\n    echo hi\n",
+        "task a:\n    @timeout 30s\n    echo hi\n",
+        "task a:\n    @platform macos\n    echo hi\n",
+        "task a:\n    @group dev\n    echo hi\n",
+        "task a:\n    @export FOO=bar\n    echo hi\n",
+    };
+    for (bad_cases) |src| {
+        var lex = Lexer.init(src);
+        var p = Parser.init(std.testing.allocator, &lex);
+        try std.testing.expectError(ParseError.InvalidSyntax, p.parseJakefile());
+    }
+}
+
+test "D1/D2/D5/D9/D10: prefix @cd/@shell, @export raw RHS, simple params, targeted @on_error, unclosed deps" {
+    const src =
+        \\@require GLOBAL_KEY
+        \\@export PORT = 8080
+        \\@export PATH = $PATH:./bin
+        \\@on_error deploy: echo "deploy failed"
+        \\
+        \\@cd ./sub
+        \\@shell bash
+        \\greet name="World" count=3:
+        \\    @require RECIPE_KEY
+        \\    echo "{{name}} {{count}}"
+        \\
+        \\task launch:
+        \\    @ignore rm -rf tmp
+        \\    echo ok
+    ;
+    var lex = Lexer.init(src);
+    var p = Parser.init(std.testing.allocator, &lex);
+    var jf = try p.parseJakefile();
+    defer jf.deinit(std.testing.allocator);
+
+    // Top-level @require is global; @export preserves numbers and $PATH:./bin.
+    try std.testing.expectEqual(@as(usize, 3), jf.directives.len);
+    try std.testing.expectEqual(Directive.Kind.require, jf.directives[0].kind);
+    try std.testing.expectEqualStrings("GLOBAL_KEY", jf.directives[0].args[0]);
+    try std.testing.expectEqual(Directive.Kind.@"export", jf.directives[1].kind);
+    try std.testing.expectEqualStrings("PORT", jf.directives[1].args[0]);
+    try std.testing.expectEqualStrings("8080", jf.directives[1].args[2]);
+    try std.testing.expectEqualStrings("$PATH:./bin", jf.directives[2].args[2]);
+
+    // Targeted @on_error recipe: cmd
+    try std.testing.expectEqual(@as(usize, 1), jf.global_on_error_hooks.len);
+    try std.testing.expectEqualStrings("deploy", jf.global_on_error_hooks[0].recipe_name.?);
+    try std.testing.expectEqualStrings("echo \"deploy failed\"", jf.global_on_error_hooks[0].command);
+
+    // Simple recipe supports params + numeric defaults + prefix @cd/@shell + body @require.
+    const greet = jf.recipes[0];
+    try std.testing.expectEqualStrings("./sub", greet.working_dir.?);
+    try std.testing.expectEqualStrings("bash", greet.shell.?);
+    try std.testing.expectEqual(@as(usize, 2), greet.params.len);
+    try std.testing.expectEqualStrings("3", greet.params[1].default.?);
+    try std.testing.expectEqual(@as(usize, 1), greet.requires.len);
+    try std.testing.expectEqualStrings("RECIPE_KEY", greet.requires[0]);
+
+    // `launch` works as recipe name (`isNameToken` fix).
+    try std.testing.expectEqualStrings("launch", jf.recipes[1].name);
+
+    // Unclosed `[` dependency bracket fails cleanly instead of eating the file.
+    var bad_lex = Lexer.init("task a: [b, c\ntask d:\n    echo hi\n");
+    var bad_p = Parser.init(std.testing.allocator, &bad_lex);
+    try std.testing.expectError(ParseError.UnexpectedToken, bad_p.parseJakefile());
 }

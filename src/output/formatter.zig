@@ -478,7 +478,7 @@ fn renderGlobalHook(writer: anytype, hook: *const Hook, kind: []const u8) !void 
         } else if (std.mem.eql(u8, kind, "post")) {
             try writer.print("@after {s} {s}\n", .{ recipe, hook.command });
         } else {
-            try writer.print("@on_error {s} {s}\n", .{ recipe, hook.command });
+            try writer.print("@on_error {s}: {s}\n", .{ recipe, hook.command });
         }
     } else {
         // Global hook: @pre echo "starting"
@@ -541,13 +541,11 @@ fn renderRecipe(writer: anytype, recipe: *const Recipe) !void {
         try writer.writeByte('\n');
     }
 
-    // Recipe-level required env vars
-    if (recipe.requires.len > 0) {
-        try writer.writeAll("@require");
-        for (recipe.requires) |var_name| {
-            try writer.print(" {s}", .{var_name});
-        }
-        try writer.writeByte('\n');
+    if (recipe.working_dir) |dir| {
+        try writer.print("@cd {s}\n", .{dir});
+    }
+    if (recipe.shell) |shell| {
+        try writer.print("@shell {s}\n", .{shell});
     }
 
     // Recipe header
@@ -557,7 +555,7 @@ fn renderRecipe(writer: anytype, recipe: *const Recipe) !void {
         .simple => try writer.print("{s}", .{recipe.name}),
     }
 
-    // Parameters (for task recipes)
+    // Parameters (for task and simple recipes)
     for (recipe.params) |param| {
         if (param.default) |default| {
             try writer.print(" {s}=", .{param.name});
@@ -586,12 +584,13 @@ fn renderRecipe(writer: anytype, recipe: *const Recipe) !void {
 
     try writer.writeByte('\n');
 
-    // Recipe body directives
-    if (recipe.working_dir) |dir| {
-        try writer.print("    @cd {s}\n", .{dir});
-    }
-    if (recipe.shell) |shell| {
-        try writer.print("    @shell {s}\n", .{shell});
+    // Recipe-scoped @require (body-level per D2)
+    if (recipe.requires.len > 0) {
+        try writer.writeAll("    @require");
+        for (recipe.requires) |var_name| {
+            try writer.print(" {s}", .{var_name});
+        }
+        try writer.writeByte('\n');
     }
 
     // Recipe hooks
@@ -664,10 +663,21 @@ fn renderCommand(writer: anytype, cmd: *const Recipe.Command) !void {
                 if (body.len > 0) try writer.print(" {s}", .{body});
                 try writer.writeByte('\n');
             },
-            .ignore => try writer.writeAll("    @ignore\n"),
+            .ignore => {
+                const body = trimDirectiveKeyword(cmd.line, "ignore");
+                try writer.writeAll("    @ignore");
+                if (body.len > 0) try writer.print(" {s}", .{body});
+                try writer.writeByte('\n');
+            },
             .launch => {
                 const body = trimDirectiveKeyword(cmd.line, "launch");
                 try writer.writeAll("    @launch");
+                if (body.len > 0) try writer.print(" {s}", .{body});
+                try writer.writeByte('\n');
+            },
+            .cd => {
+                const body = trimDirectiveKeyword(cmd.line, "cd");
+                try writer.writeAll("    @cd");
                 if (body.len > 0) try writer.print(" {s}", .{body});
                 try writer.writeByte('\n');
             },
@@ -2435,9 +2445,9 @@ fn checkStructuredFormatting(_: void, input: []const u8) !void {
     const count = if (input.len == 0) 1 else 1 + @as(usize, input[0] % 32);
     for (0..count) |i| {
         const value: u8 = if (input.len > i + 1) input[i + 1] else @intCast(i);
-        try source.writer(allocator).print("# generated {d}\n@group \"generated\"\n@desc \"Recipe {d}\"\n@alias short_{d}\n@require HOME\ntask task_{d} arg=\"value_{d}\":", .{ i, value, i, i, value });
+        try source.writer(allocator).print("# generated {d}\n@group \"generated\"\n@desc \"Recipe {d}\"\n@alias short_{d}\ntask task_{d} arg=\"value_{d}\":", .{ i, value, i, i, value });
         if (i > 0) try source.writer(allocator).print(" [task_{d}]", .{i - 1});
-        try source.appendSlice(allocator, "\n    echo {{arg}}\n\n");
+        try source.appendSlice(allocator, "\n    @require HOME\n    echo {{arg}}\n\n");
     }
     var before_lex = lexer.Lexer.init(source.items);
     var before_parser = parser.Parser.init(allocator, &before_lex);
@@ -2478,7 +2488,7 @@ fn checkFormatAllocationLifecycle(allocator: std.mem.Allocator, source: []const 
 
 test "formatter allocation failures release parser and rendering state" {
     try std.testing.checkAllAllocationFailures(std.testing.allocator, checkFormatAllocationLifecycle, .{
-        "# generated\n@rooted\n@import \"helpers.jake\" as helpers\nmode = \"debug\"\n@alias short\n@require HOME\ntask build target=\"debug\": [prepare]\n    echo {{target}}\ntask prepare:\n    echo ready\n",
+        "# generated\n@rooted\n@import \"helpers.jake\" as helpers\nmode = \"debug\"\n@alias short\ntask build target=\"debug\": [prepare]\n    @require HOME\n    echo {{target}}\ntask prepare:\n    echo ready\n",
     });
 }
 

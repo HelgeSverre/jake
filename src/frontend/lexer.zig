@@ -62,7 +62,6 @@ pub const Token = struct {
         equals, // =
         colon, // :
         comma, // ,
-        pipe, // |
         arrow, // ->
         at, // @
         l_bracket, // [
@@ -224,13 +223,6 @@ pub const Lexer = struct {
                 self.advanceIndex();
                 return .{
                     .tag = .comma,
-                    .loc = self.makeLoc(start, start_line, start_column),
-                };
-            },
-            '|' => {
-                self.advanceIndex();
-                return .{
-                    .tag = .pipe,
                     .loc = self.makeLoc(start, start_line, start_column),
                 };
             },
@@ -665,13 +657,12 @@ test "lexer all keywords" {
 // --- Token Types: All Symbols ---
 
 test "lexer all symbols" {
-    const source = "= : , | -> @ [ ] { } ( )";
+    const source = "= : , -> @ [ ] { } ( )";
     var lex = Lexer.init(source);
 
     try std.testing.expectEqual(Token.Tag.equals, lex.next().tag);
     try std.testing.expectEqual(Token.Tag.colon, lex.next().tag);
     try std.testing.expectEqual(Token.Tag.comma, lex.next().tag);
-    try std.testing.expectEqual(Token.Tag.pipe, lex.next().tag);
     try std.testing.expectEqual(Token.Tag.arrow, lex.next().tag);
     try std.testing.expectEqual(Token.Tag.at, lex.next().tag);
     try std.testing.expectEqual(Token.Tag.l_bracket, lex.next().tag);

@@ -104,6 +104,7 @@ pub const ImportResolver = struct {
         post_hooks: std.ArrayListUnmanaged([]const Hook),
         on_error_hooks: std.ArrayListUnmanaged([]const Hook),
         dependencies: std.ArrayListUnmanaged([]const []const u8),
+        aliases: std.ArrayListUnmanaged([]const []const u8),
         needs: std.ArrayListUnmanaged([]const NeedsRequirement),
         imports: std.ArrayListUnmanaged([]const ImportDirective),
         comments: std.ArrayListUnmanaged([]const parser_mod.CommentNode),
@@ -126,6 +127,7 @@ pub const ImportResolver = struct {
                 .post_hooks = .{},
                 .on_error_hooks = .{},
                 .dependencies = .{},
+                .aliases = .{},
                 .needs = .{},
                 .imports = .{},
                 .comments = .{},
@@ -194,7 +196,14 @@ pub const ImportResolver = struct {
         }
         self.replaced_slices.dependencies.deinit(self.allocator);
 
-        // Note: needs slices are NOT freed here - they are managed by jakefile.deinit()
+        for (self.replaced_slices.aliases.items) |slice| {
+            self.allocator.free(slice);
+        }
+        self.replaced_slices.aliases.deinit(self.allocator);
+
+        for (self.replaced_slices.needs.items) |slice| {
+            self.allocator.free(slice);
+        }
         self.replaced_slices.needs.deinit(self.allocator);
 
         for (self.replaced_slices.imports.items) |slice| {
@@ -481,6 +490,9 @@ pub const ImportResolver = struct {
         var new_dependency_arrays: std.ArrayListUnmanaged([]const []const u8) = .empty;
         defer new_dependency_arrays.deinit(self.allocator);
         errdefer for (new_dependency_arrays.items) |deps| self.allocator.free(deps);
+        var new_needs_arrays: std.ArrayListUnmanaged([]const NeedsRequirement) = .empty;
+        defer new_needs_arrays.deinit(self.allocator);
+        errdefer for (new_needs_arrays.items) |needs| self.allocator.free(needs);
         const owned_source_file = try self.keepName(try self.allocator.dupe(u8, source_file));
 
         // Track old slices from target that will be replaced (only if they have content)
@@ -583,13 +595,63 @@ pub const ImportResolver = struct {
                 _ = try self.keepName(prefixed_name);
                 new_recipe.name = prefixed_name;
 
-                // Set origin to track where this recipe came from
+                // Preserve original_name from deeper nested imports so private
+                // (`_`-prefixed) recipes stay private across nested namespaces.
                 new_recipe.origin = .{
-                    .original_name = recipe.name,
+                    .original_name = if (recipe.origin) |o| o.original_name else recipe.name,
                     .import_prefix = p,
                     .source_file = owned_source_file,
                     .base_dir = base_dir,
                 };
+
+                // Prefix recipe aliases into the same namespace.
+                if (recipe.aliases.len > 0) {
+                    self.replaced_slices.aliases.append(self.allocator, recipe.aliases) catch return ImportError.OutOfMemory;
+                    const new_aliases = self.allocator.alloc([]const u8, recipe.aliases.len) catch return ImportError.OutOfMemory;
+                    new_dependency_arrays.append(self.allocator, new_aliases) catch {
+                        self.allocator.free(new_aliases);
+                        return ImportError.OutOfMemory;
+                    };
+                    for (recipe.aliases, 0..) |alias, j| {
+                        const prefixed_alias = self.createPrefixedName(p, alias) catch return ImportError.OutOfMemory;
+                        _ = try self.keepName(prefixed_alias);
+                        new_aliases[j] = prefixed_alias;
+                    }
+                    new_recipe.aliases = new_aliases;
+                }
+
+                // Prefix `-> install_task` references in @needs when they target an imported recipe.
+                if (recipe.needs.len > 0) {
+                    var has_imported_install = false;
+                    for (recipe.needs) |need| {
+                        if (need.install_task) |task_name| {
+                            if (self.isImportedRecipe(imported.recipes, task_name)) {
+                                has_imported_install = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (has_imported_install) {
+                        self.replaced_slices.needs.append(self.allocator, recipe.needs) catch return ImportError.OutOfMemory;
+                        const new_needs = self.allocator.alloc(NeedsRequirement, recipe.needs.len) catch return ImportError.OutOfMemory;
+                        new_needs_arrays.append(self.allocator, new_needs) catch {
+                            self.allocator.free(new_needs);
+                            return ImportError.OutOfMemory;
+                        };
+                        for (recipe.needs, 0..) |need, j| {
+                            var updated = need;
+                            if (need.install_task) |task_name| {
+                                if (self.isImportedRecipe(imported.recipes, task_name)) {
+                                    const prefixed_task = self.createPrefixedName(p, task_name) catch return ImportError.OutOfMemory;
+                                    _ = try self.keepName(prefixed_task);
+                                    updated.install_task = prefixed_task;
+                                }
+                            }
+                            new_needs[j] = updated;
+                        }
+                        new_recipe.needs = new_needs;
+                    }
+                }
 
                 // Also prefix dependencies that point to imported recipes
                 if (recipe.dependencies.len > 0) {
@@ -636,24 +698,26 @@ pub const ImportResolver = struct {
         @memcpy(new_directives[0..target.directives.len], target.directives);
         @memcpy(new_directives[target.directives.len..], imported.directives);
 
-        // Merge global hooks
-        const new_pre_hooks_len = target.global_pre_hooks.len + if (merge_global_hooks) imported.global_pre_hooks.len else 0;
-        const new_pre_hooks = self.allocator.alloc(Hook, new_pre_hooks_len) catch return ImportError.OutOfMemory;
+        // Merge global & targeted hooks. Global hooks (recipe_name == null) are
+        // merged once per source file; targeted hooks (@before/@after/@on_error)
+        // are prefixed when imported under a namespace so they target `ns.recipe`.
+        const pre_to_add = countHooksToMerge(imported.global_pre_hooks, merge_global_hooks);
+        const new_pre_hooks = self.allocator.alloc(Hook, target.global_pre_hooks.len + pre_to_add) catch return ImportError.OutOfMemory;
         errdefer self.allocator.free(new_pre_hooks);
         @memcpy(new_pre_hooks[0..target.global_pre_hooks.len], target.global_pre_hooks);
-        if (merge_global_hooks) @memcpy(new_pre_hooks[target.global_pre_hooks.len..], imported.global_pre_hooks);
+        try self.copyMergedHooks(new_pre_hooks[target.global_pre_hooks.len..], imported.global_pre_hooks, imported.recipes, prefix, merge_global_hooks);
 
-        const new_post_hooks_len = target.global_post_hooks.len + if (merge_global_hooks) imported.global_post_hooks.len else 0;
-        const new_post_hooks = self.allocator.alloc(Hook, new_post_hooks_len) catch return ImportError.OutOfMemory;
+        const post_to_add = countHooksToMerge(imported.global_post_hooks, merge_global_hooks);
+        const new_post_hooks = self.allocator.alloc(Hook, target.global_post_hooks.len + post_to_add) catch return ImportError.OutOfMemory;
         errdefer self.allocator.free(new_post_hooks);
         @memcpy(new_post_hooks[0..target.global_post_hooks.len], target.global_post_hooks);
-        if (merge_global_hooks) @memcpy(new_post_hooks[target.global_post_hooks.len..], imported.global_post_hooks);
+        try self.copyMergedHooks(new_post_hooks[target.global_post_hooks.len..], imported.global_post_hooks, imported.recipes, prefix, merge_global_hooks);
 
-        const new_on_error_hooks_len = target.global_on_error_hooks.len + if (merge_global_hooks) imported.global_on_error_hooks.len else 0;
-        const new_on_error_hooks = self.allocator.alloc(Hook, new_on_error_hooks_len) catch return ImportError.OutOfMemory;
-        // No errdefer needed - remaining operations are infallible assignments.
+        const on_err_to_add = countHooksToMerge(imported.global_on_error_hooks, merge_global_hooks);
+        const new_on_error_hooks = self.allocator.alloc(Hook, target.global_on_error_hooks.len + on_err_to_add) catch return ImportError.OutOfMemory;
+        errdefer self.allocator.free(new_on_error_hooks);
         @memcpy(new_on_error_hooks[0..target.global_on_error_hooks.len], target.global_on_error_hooks);
-        if (merge_global_hooks) @memcpy(new_on_error_hooks[target.global_on_error_hooks.len..], imported.global_on_error_hooks);
+        try self.copyMergedHooks(new_on_error_hooks[target.global_on_error_hooks.len..], imported.global_on_error_hooks, imported.recipes, prefix, merge_global_hooks);
 
         // Update target with merged content
         target.variables = new_vars;
@@ -662,6 +726,41 @@ pub const ImportResolver = struct {
         target.global_pre_hooks = new_pre_hooks;
         target.global_post_hooks = new_post_hooks;
         target.global_on_error_hooks = new_on_error_hooks;
+    }
+
+    fn countHooksToMerge(hooks: []const Hook, merge_global_hooks: bool) usize {
+        if (merge_global_hooks) return hooks.len;
+        var count: usize = 0;
+        for (hooks) |h| {
+            if (h.recipe_name != null) count += 1;
+        }
+        return count;
+    }
+
+    fn copyMergedHooks(
+        self: *ImportResolver,
+        dest: []Hook,
+        hooks: []const Hook,
+        imported_recipes: []const Recipe,
+        prefix: ?[]const u8,
+        merge_global_hooks: bool,
+    ) ImportError!void {
+        var idx: usize = 0;
+        for (hooks) |h| {
+            if (h.recipe_name == null and !merge_global_hooks) continue;
+            var copied = h;
+            if (prefix) |p| {
+                if (h.recipe_name) |target_name| {
+                    if (self.isImportedRecipe(imported_recipes, target_name)) {
+                        const prefixed = self.createPrefixedName(p, target_name) catch return ImportError.OutOfMemory;
+                        _ = try self.keepName(prefixed);
+                        copied.recipe_name = prefixed;
+                    }
+                }
+            }
+            dest[idx] = copied;
+            idx += 1;
+        }
     }
 
     fn keepName(self: *ImportResolver, name: []const u8) ![]const u8 {
@@ -681,12 +780,17 @@ pub const ImportResolver = struct {
         return prefixed;
     }
 
-    /// Check if a dependency name refers to a recipe in the given list
+    /// Check if a dependency name refers to a recipe (or alias) in the given list
     fn isImportedRecipe(self: *ImportResolver, recipes: []const Recipe, dep_name: []const u8) bool {
         _ = self;
         for (recipes) |recipe| {
             if (std.mem.eql(u8, recipe.name, dep_name)) {
                 return true;
+            }
+            for (recipe.aliases) |alias| {
+                if (std.mem.eql(u8, alias, dep_name)) {
+                    return true;
+                }
             }
         }
         return false;
@@ -1605,14 +1709,15 @@ test "nested imports 2 levels deep with prefixes" {
         if (std.mem.eql(u8, recipe.name, "lib.util.helper")) {
             found_lib_util_helper = true;
             try std.testing.expect(recipe.origin != null);
-            // The original name should be "util.helper" (from lib's perspective)
-            try std.testing.expectEqualStrings("util.helper", recipe.origin.?.original_name);
+            try std.testing.expectEqualStrings("helper", recipe.origin.?.original_name);
+            try std.testing.expect(!recipe.isPrivate());
         }
         if (std.mem.eql(u8, recipe.name, "lib.util._private_util")) {
             found_lib_util_private = true;
             try std.testing.expect(recipe.origin != null);
-            // Original name preserves the nested structure
-            try std.testing.expectEqualStrings("util._private_util", recipe.origin.?.original_name);
+            // Preserving the defining original_name keeps nested `_` recipes private.
+            try std.testing.expectEqualStrings("_private_util", recipe.origin.?.original_name);
+            try std.testing.expect(recipe.isPrivate());
         }
     }
 

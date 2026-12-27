@@ -211,12 +211,22 @@ pub const RuntimeContext = struct {
             if (directive.args.len == 0) continue;
 
             const first_arg = directive.args[0];
-            if (std.mem.indexOfScalar(u8, first_arg, '=')) |eq_pos| {
+            if (directive.args.len >= 3 and std.mem.eql(u8, directive.args[1], "=")) {
+                const raw_val = stripQuotes(directive.args[2]);
+                const expanded = try self.environment.expandCommand(raw_val, self.allocator);
+                defer self.allocator.free(expanded);
+                try self.environment.set(first_arg, expanded);
+            } else if (std.mem.indexOfScalar(u8, first_arg, '=')) |eq_pos| {
                 const key = first_arg[0..eq_pos];
-                const value = stripQuotes(first_arg[eq_pos + 1 ..]);
-                try self.environment.set(key, value);
+                const raw_val = stripQuotes(first_arg[eq_pos + 1 ..]);
+                const expanded = try self.environment.expandCommand(raw_val, self.allocator);
+                defer self.allocator.free(expanded);
+                try self.environment.set(key, expanded);
             } else if (directive.args.len >= 2) {
-                try self.environment.set(first_arg, stripQuotes(directive.args[1]));
+                const raw_val = stripQuotes(directive.args[1]);
+                const expanded = try self.environment.expandCommand(raw_val, self.allocator);
+                defer self.allocator.free(expanded);
+                try self.environment.set(first_arg, expanded);
             } else if (index.getVariable(first_arg)) |value| {
                 try self.environment.set(first_arg, value);
             }

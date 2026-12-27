@@ -131,8 +131,8 @@ task bench-all: [bench, bench-startup, bench-parse, sizes]
     echo "All benchmarks complete!"
 
 # Private helper for generating large test files
+@quiet
 task _generate-large-jakefile:
-    @quiet
     python3 -c "
 for i in range(1000):
     print(f'task task{i}:')

@@ -26,8 +26,8 @@ prompts_dir = "jake/prompts"
 # ============================================================================
 
 # Run Claude with a prompt file
+@quiet
 task _ai-prompt promptfile:
-    @quiet
     @needs claude "Install: https://docs.anthropic.com/claude-code"
     cat {{prompts_dir}}/{{promptfile}}.md | claude -p -
 

@@ -85,6 +85,7 @@ pub const Executor = struct {
     ctx: *Context,
 
     // Runtime state (not CLI flags)
+    target_recipe_name: ?[]const u8 = null, // Top-level invoked recipe (positional_args apply only to this)
     current_recipe_name: ?[]const u8,
     current_shell: ?[]const u8, // Shell to use for current recipe (from @shell directive)
     current_working_dir: ?[]const u8, // Working directory for current recipe (from @cd directive)
@@ -255,14 +256,24 @@ pub const Executor = struct {
 
         for (index.getDirectives(.@"export")) |directive_ptr| {
             const directive = directive_ptr.*;
-            if (directive.args.len >= 1) {
+            if (directive.args.len >= 3 and std.mem.eql(u8, directive.args[1], "=")) {
+                const raw_val = stripQuotes(directive.args[2]);
+                const expanded = try environment.expandCommand(raw_val, allocator);
+                defer allocator.free(expanded);
+                try environment.set(directive.args[0], expanded);
+            } else if (directive.args.len >= 1) {
                 const first_arg = directive.args[0];
                 if (std.mem.indexOfScalar(u8, first_arg, '=')) |eq_pos| {
                     const key = first_arg[0..eq_pos];
-                    const value = first_arg[eq_pos + 1 ..];
-                    try environment.set(key, stripQuotes(value));
+                    const raw_val = stripQuotes(first_arg[eq_pos + 1 ..]);
+                    const expanded = try environment.expandCommand(raw_val, allocator);
+                    defer allocator.free(expanded);
+                    try environment.set(key, expanded);
                 } else if (directive.args.len >= 2) {
-                    try environment.set(first_arg, stripQuotes(directive.args[1]));
+                    const raw_val = stripQuotes(directive.args[1]);
+                    const expanded = try environment.expandCommand(raw_val, allocator);
+                    defer allocator.free(expanded);
+                    try environment.set(first_arg, expanded);
                 } else {
                     if (variables.get(first_arg)) |value| {
                         try environment.set(first_arg, value);
@@ -667,13 +678,12 @@ pub const Executor = struct {
     /// Execute a loop body with the current item value
     /// This handles nested directives like @if/@else/@end within @each loops
     fn executeEachBody(self: *Executor, body: []const Recipe.Command, item: []const u8) ExecuteError!void {
-        // Conditional state tracking using a stack for proper nesting (same as executeCommands)
         const ConditionalState = struct {
             executing: bool,
             branch_taken: bool,
         };
-        var cond_stack: [32]ConditionalState = undefined;
-        var cond_depth: usize = 0;
+        var cond_stack: std.ArrayListUnmanaged(ConditionalState) = .empty;
+        defer cond_stack.deinit(self.allocator);
 
         var executing: bool = true;
         var branch_taken: bool = false;
@@ -689,26 +699,24 @@ pub const Executor = struct {
             if (cmd.directive) |d| {
                 switch (d) {
                     .@"if" => {
-                        // Push current state onto stack
-                        if (cond_depth < cond_stack.len) {
-                            cond_stack[cond_depth] = .{ .executing = executing, .branch_taken = branch_taken };
-                            cond_depth += 1;
-                        }
+                        cond_stack.append(self.allocator, .{ .executing = executing, .branch_taken = branch_taken }) catch return ExecuteError.OutOfMemory;
 
                         if (!executing) {
-                            // Parent not executing, this block won't execute either
-                            branch_taken = true; // Prevent @else from executing
+                            branch_taken = true;
                             continue;
                         }
 
-                        // Extract condition from line (strip "if " prefix)
                         const condition = extractCondition(expanded_line, "if ");
                         const ctx = conditions.ConditionContext{
                             .watch_mode = self.ctx.watch_mode,
                             .dry_run = self.ctx.dry_run,
                             .verbose = self.ctx.verbose,
+                            .env = &self.environment,
                         };
-                        const condition_result = conditions.evaluate(condition, &self.variables, ctx) catch false;
+                        const condition_result = conditions.evaluate(condition, &self.variables, ctx) catch |err| {
+                            self.print("{s}invalid condition '{s}': {s}\n", .{ self.color.errPrefix(), condition, @errorName(err) });
+                            return ExecuteError.CommandFailed;
+                        };
 
                         if (condition_result) {
                             executing = true;
@@ -720,11 +728,9 @@ pub const Executor = struct {
                         continue;
                     },
                     .elif => {
-                        // Get parent's executing state
-                        const parent_executing = if (cond_depth > 0) cond_stack[cond_depth - 1].executing else true;
+                        const parent_executing = if (cond_stack.items.len > 0) cond_stack.items[cond_stack.items.len - 1].executing else true;
 
                         if (!parent_executing) {
-                            // Parent wasn't executing, we can't execute either
                             continue;
                         }
 
@@ -732,14 +738,17 @@ pub const Executor = struct {
                             executing = false;
                             continue;
                         }
-                        // Extract condition from line (strip "elif " prefix)
                         const condition = extractCondition(expanded_line, "elif ");
                         const ctx = conditions.ConditionContext{
                             .watch_mode = self.ctx.watch_mode,
                             .dry_run = self.ctx.dry_run,
                             .verbose = self.ctx.verbose,
+                            .env = &self.environment,
                         };
-                        const condition_result = conditions.evaluate(condition, &self.variables, ctx) catch false;
+                        const condition_result = conditions.evaluate(condition, &self.variables, ctx) catch |err| {
+                            self.print("{s}invalid condition '{s}': {s}\n", .{ self.color.errPrefix(), condition, @errorName(err) });
+                            return ExecuteError.CommandFailed;
+                        };
 
                         if (condition_result) {
                             executing = true;
@@ -750,11 +759,9 @@ pub const Executor = struct {
                         continue;
                     },
                     .@"else" => {
-                        // Get parent's executing state
-                        const parent_executing = if (cond_depth > 0) cond_stack[cond_depth - 1].executing else true;
+                        const parent_executing = if (cond_stack.items.len > 0) cond_stack.items[cond_stack.items.len - 1].executing else true;
 
                         if (!parent_executing) {
-                            // Parent wasn't executing, we can't execute either
                             continue;
                         }
 
@@ -767,11 +774,9 @@ pub const Executor = struct {
                         continue;
                     },
                     .end => {
-                        // Pop state from stack
-                        if (cond_depth > 0) {
-                            cond_depth -= 1;
-                            executing = cond_stack[cond_depth].executing;
-                            branch_taken = cond_stack[cond_depth].branch_taken;
+                        if (cond_stack.pop()) |prev| {
+                            executing = prev.executing;
+                            branch_taken = prev.branch_taken;
                         } else {
                             executing = true;
                             branch_taken = false;
@@ -779,7 +784,6 @@ pub const Executor = struct {
                         continue;
                     },
                     .ignore => {
-                        // @ignore inside @each is not currently supported
                         continue;
                     },
                     else => {
@@ -883,6 +887,10 @@ pub const Executor = struct {
         self.exec_start_time = std.time.nanoTimestamp();
         self.tasks_run = 0;
         self.tasks_failed = 0;
+        const canonical_target = if (self.index.getRecipe(name)) |recipe| recipe.name else name;
+        const previous_target = self.target_recipe_name;
+        self.target_recipe_name = canonical_target;
+        defer self.target_recipe_name = previous_target;
         // Suppress the success footer when the whole run is --silent or the
         // requested recipe opted out with @silent. Failure output is always kept.
         self.suppress_summary = self.ctx.silent or
@@ -1127,11 +1135,15 @@ pub const Executor = struct {
         self.current_quiet_directive = recipe.quiet;
         self.current_quiet = self.current_silent or recipe.quiet;
 
-        // Bind recipe parameters to variables
-        self.bindRecipeParams(recipe) catch |err| {
-            self.print("{s}failed to bind parameters: {s}\n", .{ self.color.errPrefix(), @errorName(err) });
+        // Bind recipe parameters to variables and restore prior values on exit
+        // so bound parameters never leak into subsequent recipes.
+        var saved_params = self.bindRecipeParams(recipe) catch |err| {
+            if (err != error.MissingRequiredParameter) {
+                self.print("{s}failed to bind parameters: {s}\n", .{ self.color.errPrefix(), @errorName(err) });
+            }
             return ExecuteError.CommandFailed;
         };
+        defer saved_params.restore(self.allocator, &self.variables);
 
         if (recipe.kind == .file and !self.ctx.dry_run) {
             for (recipe.file_deps) |dep| {
@@ -1209,14 +1221,47 @@ pub const Executor = struct {
         if (self.pending_cache) |pending| try self.cache.mergeFrom(pending);
     }
 
+    const SavedParamEntry = struct {
+        name: []const u8,
+        previous: ?[]const u8,
+    };
+
+    const SavedParams = struct {
+        entries: std.ArrayListUnmanaged(SavedParamEntry) = .empty,
+
+        fn restore(self: *SavedParams, allocator: std.mem.Allocator, variables: *std.StringHashMap([]const u8)) void {
+            var idx = self.entries.items.len;
+            while (idx > 0) {
+                idx -= 1;
+                const entry = self.entries.items[idx];
+                if (entry.previous) |prev| {
+                    variables.put(entry.name, prev) catch {};
+                } else {
+                    _ = variables.remove(entry.name);
+                }
+            }
+            self.entries.deinit(allocator);
+        }
+    };
+
     /// Bind recipe parameters to variables based on CLI args and defaults.
-    fn bindRecipeParams(self: *Executor, recipe: *const Recipe) !void {
+    /// CLI positional_args apply strictly to the invoked target recipe (D5),
+    /// and defaultless parameters are required.
+    fn bindRecipeParams(self: *Executor, recipe: *const Recipe) !SavedParams {
+        var saved = SavedParams{};
+        errdefer saved.restore(self.allocator, &self.variables);
+
+        if (recipe.params.len == 0) return saved;
+
+        const is_target = if (self.target_recipe_name) |t| std.mem.eql(u8, t, recipe.name) else true;
+        const effective_args: []const []const u8 = if (is_target) self.ctx.positional_args else &.{};
+
         // Build a map of named CLI args and retain bare arguments for positional binding.
         var cli_args = std.StringHashMap([]const u8).init(self.allocator);
         defer cli_args.deinit();
         var positional_index: usize = 0;
 
-        for (self.ctx.positional_args) |arg| {
+        for (effective_args) |arg| {
             if (std.mem.indexOfScalar(u8, arg, '=')) |eq_pos| {
                 const key = arg[0..eq_pos];
                 const value = arg[eq_pos + 1 ..];
@@ -1225,18 +1270,32 @@ pub const Executor = struct {
         }
 
         // Named arguments take precedence. Bare arguments fill the remaining
-        // parameters in declaration order, then defaults apply.
+        // parameters in declaration order, then defaults apply. Defaultless
+        // parameters are required and fail with a clear error when omitted.
         for (recipe.params) |param| {
-            if (cli_args.get(param.name)) |value| {
-                try self.variables.put(param.name, value);
-            } else if (nextPositionalArg(self.ctx.positional_args, &positional_index)) |value| {
-                try self.variables.put(param.name, value);
-            } else if (param.default) |default_value| {
-                try self.variables.put(param.name, default_value);
-            } else {
-                try self.variables.put(param.name, "");
-            }
+            const value = if (cli_args.get(param.name)) |v|
+                v
+            else if (nextPositionalArg(effective_args, &positional_index)) |v|
+                v
+            else if (param.default) |default_value|
+                default_value
+            else {
+                self.print("{s}recipe '{s}' requires parameter '{s}'\n", .{
+                    self.color.errPrefix(),
+                    recipe.name,
+                    param.name,
+                });
+                return error.MissingRequiredParameter;
+            };
+
+            try saved.entries.append(self.allocator, .{
+                .name = param.name,
+                .previous = self.variables.get(param.name),
+            });
+            try self.variables.put(param.name, value);
         }
+
+        return saved;
     }
 
     /// Return the next bare argument and advance `index`, skipping named arguments.
@@ -1423,16 +1482,23 @@ pub const Executor = struct {
 
     /// Core command execution logic with optional timeout context
     fn executeCommandsCore(self: *Executor, cmds: []const Recipe.Command, timeout_ctx: anytype) ExecuteError!void {
-        // Conditional state tracking using a stack for proper nesting
+        // Dynamic conditional stack supports arbitrary @if nesting depth (D8).
         const ConditionalState = struct {
             executing: bool,
             branch_taken: bool,
         };
-        var cond_stack: [32]ConditionalState = undefined;
-        var cond_depth: usize = 0;
+        var cond_stack: std.ArrayListUnmanaged(ConditionalState) = .empty;
+        defer cond_stack.deinit(self.allocator);
         var executing: bool = true;
         var branch_taken: bool = false;
         var ignore_next: bool = false;
+
+        // Track heap-joined working directories created by sequential `@cd` directives (D7).
+        var step_cd_allocs: std.ArrayListUnmanaged([]const u8) = .empty;
+        defer {
+            for (step_cd_allocs.items) |p| self.allocator.free(p);
+            step_cd_allocs.deinit(self.allocator);
+        }
 
         // Helper to check if timeout has expired
         const has_timeout = comptime @TypeOf(timeout_ctx) != ?*anyopaque;
@@ -1453,14 +1519,11 @@ pub const Executor = struct {
 
             const cmd = cmds[i];
 
-            // Handle conditional directives (same as executeCommands)
+            // Handle conditional and body directives
             if (cmd.directive) |directive| {
                 switch (directive) {
                     .@"if" => {
-                        if (cond_depth < cond_stack.len) {
-                            cond_stack[cond_depth] = .{ .executing = executing, .branch_taken = branch_taken };
-                            cond_depth += 1;
-                        }
+                        cond_stack.append(self.allocator, .{ .executing = executing, .branch_taken = branch_taken }) catch return ExecuteError.OutOfMemory;
                         if (!executing) {
                             branch_taken = false;
                             continue;
@@ -1470,8 +1533,12 @@ pub const Executor = struct {
                             .watch_mode = self.ctx.watch_mode,
                             .dry_run = self.ctx.dry_run,
                             .verbose = self.ctx.verbose,
+                            .env = &self.environment,
                         };
-                        const condition_result = conditions.evaluate(condition, &self.variables, ctx) catch false;
+                        const condition_result = conditions.evaluate(condition, &self.variables, ctx) catch |err| {
+                            self.print("{s}invalid condition '{s}': {s}\n", .{ self.color.errPrefix(), condition, @errorName(err) });
+                            return ExecuteError.CommandFailed;
+                        };
                         if (condition_result) {
                             executing = true;
                             branch_taken = true;
@@ -1482,7 +1549,7 @@ pub const Executor = struct {
                         continue;
                     },
                     .elif => {
-                        const parent_executing = if (cond_depth > 0) cond_stack[cond_depth - 1].executing else true;
+                        const parent_executing = if (cond_stack.items.len > 0) cond_stack.items[cond_stack.items.len - 1].executing else true;
                         if (!parent_executing) continue;
                         if (branch_taken) {
                             executing = false;
@@ -1493,8 +1560,12 @@ pub const Executor = struct {
                             .watch_mode = self.ctx.watch_mode,
                             .dry_run = self.ctx.dry_run,
                             .verbose = self.ctx.verbose,
+                            .env = &self.environment,
                         };
-                        const condition_result = conditions.evaluate(condition, &self.variables, ctx) catch false;
+                        const condition_result = conditions.evaluate(condition, &self.variables, ctx) catch |err| {
+                            self.print("{s}invalid condition '{s}': {s}\n", .{ self.color.errPrefix(), condition, @errorName(err) });
+                            return ExecuteError.CommandFailed;
+                        };
                         if (condition_result) {
                             executing = true;
                             branch_taken = true;
@@ -1504,7 +1575,7 @@ pub const Executor = struct {
                         continue;
                     },
                     .@"else" => {
-                        const parent_executing = if (cond_depth > 0) cond_stack[cond_depth - 1].executing else true;
+                        const parent_executing = if (cond_stack.items.len > 0) cond_stack.items[cond_stack.items.len - 1].executing else true;
                         if (!parent_executing) continue;
                         if (branch_taken) {
                             executing = false;
@@ -1515,10 +1586,9 @@ pub const Executor = struct {
                         continue;
                     },
                     .end => {
-                        if (cond_depth > 0) {
-                            cond_depth -= 1;
-                            executing = cond_stack[cond_depth].executing;
-                            branch_taken = cond_stack[cond_depth].branch_taken;
+                        if (cond_stack.pop()) |prev| {
+                            executing = prev.executing;
+                            branch_taken = prev.branch_taken;
                         } else {
                             executing = true;
                             branch_taken = false;
@@ -1526,7 +1596,66 @@ pub const Executor = struct {
                         continue;
                     },
                     .ignore => {
-                        if (executing) ignore_next = true;
+                        if (!executing) continue;
+                        // Support both standalone `@ignore` (applies to next line)
+                        // and inline `@ignore <cmd>` (D6).
+                        var body = std.mem.trim(u8, cmd.line, " \t");
+                        if (std.mem.startsWith(u8, body, "ignore")) {
+                            const rest = body["ignore".len..];
+                            if (rest.len == 0 or rest[0] == ' ' or rest[0] == '\t') {
+                                body = std.mem.trimLeft(u8, rest, " \t");
+                            }
+                        }
+                        if (body.len > 0) {
+                            self.current_ignoring = true;
+                            defer self.current_ignoring = false;
+                            const inline_cmd = Recipe.Command{ .line = body, .directive = null };
+                            self.runCommandWithTimeout(inline_cmd, timeout_ctx) catch |err| {
+                                if (self.current_silent) continue;
+                                switch (err) {
+                                    ExecuteError.CommandFailed => {
+                                        self.print("{s}[ignored]{s} continuing despite command failure\n", .{ self.color.warningYellow(), self.color.reset() });
+                                    },
+                                    else => {
+                                        self.print("{s}[ignored]{s} command failed with error: {s}\n", .{ self.color.warningYellow(), self.color.reset(), @errorName(err) });
+                                    },
+                                }
+                            };
+                        } else {
+                            ignore_next = true;
+                        }
+                        continue;
+                    },
+                    .cd => {
+                        if (!executing) continue;
+                        var dir_raw = std.mem.trim(u8, cmd.line, " \t\r");
+                        if (std.mem.startsWith(u8, dir_raw, "cd")) {
+                            dir_raw = std.mem.trimLeft(u8, dir_raw["cd".len..], " \t");
+                        }
+                        dir_raw = stripQuotes(dir_raw);
+                        if (dir_raw.len == 0) continue;
+
+                        const expanded_dir = self.expandJakeVariables(dir_raw) catch dir_raw;
+                        if (expanded_dir.ptr != dir_raw.ptr) {
+                            self.expanded_strings.append(self.allocator, expanded_dir) catch return ExecuteError.OutOfMemory;
+                        }
+
+                        if (std.fs.path.isAbsolute(expanded_dir)) {
+                            self.current_working_dir = expanded_dir;
+                        } else if (self.current_working_dir) |prev_wd| {
+                            const joined = std.fs.path.join(self.allocator, &[_][]const u8{ prev_wd, expanded_dir }) catch return ExecuteError.OutOfMemory;
+                            step_cd_allocs.append(self.allocator, joined) catch {
+                                self.allocator.free(joined);
+                                return ExecuteError.OutOfMemory;
+                            };
+                            self.current_working_dir = joined;
+                        } else {
+                            self.current_working_dir = expanded_dir;
+                        }
+
+                        if (self.ctx.dry_run) {
+                            self.print("     {s}@cd {s}{s}\n", .{ self.color.muted(), self.current_working_dir.?, self.color.reset() });
+                        }
                         continue;
                     },
                     .needs => {
@@ -1554,7 +1683,7 @@ pub const Executor = struct {
                             var j = i + 1;
                             while (j < cmds.len) : (j += 1) {
                                 if (cmds[j].directive) |d| {
-                                    if (d == .each) depth += 1;
+                                    if (d == .each or d == .@"if") depth += 1;
                                     if (d == .end) {
                                         depth -= 1;
                                         if (depth == 0) break;
@@ -1574,7 +1703,7 @@ pub const Executor = struct {
                         var end_idx = i + 1;
                         while (end_idx < cmds.len) : (end_idx += 1) {
                             if (cmds[end_idx].directive) |d| {
-                                if (d == .each) depth += 1;
+                                if (d == .each or d == .@"if") depth += 1;
                                 if (d == .end) {
                                     depth -= 1;
                                     if (depth == 0) break;
@@ -1582,11 +1711,18 @@ pub const Executor = struct {
                             }
                         }
                         const loop_body = cmds[i + 1 .. end_idx];
+                        const prev_item = self.variables.get("item");
+                        defer {
+                            if (prev_item) |val| {
+                                self.variables.put("item", val) catch {};
+                            } else {
+                                _ = self.variables.remove("item");
+                            }
+                        }
                         for (items) |item| {
                             self.variables.put("item", item) catch {};
                             try self.executeEachBody(loop_body, item);
                         }
-                        _ = self.variables.remove("item");
                         i = end_idx;
                         continue;
                     },
@@ -1698,15 +1834,11 @@ pub const Executor = struct {
             self.expanded_strings.append(self.allocator, normalized) catch return ExecuteError.OutOfMemory;
         }
 
-        // First expand {{var}} Jake variables
-        const jake_expanded = self.expandJakeVariables(normalized) catch normalized;
-        if (jake_expanded.ptr != normalized.ptr) {
-            self.expanded_strings.append(self.allocator, jake_expanded) catch return ExecuteError.OutOfMemory;
-        }
-
-        // Then expand $VAR and ${VAR} environment variables
-        var line = self.environment.expandCommand(jake_expanded, self.allocator) catch jake_expanded;
-        if (line.ptr != jake_expanded.ptr) {
+        // Expand {{var}} Jake variables & built-in functions.
+        // Leave $VAR / ${VAR} untouched for the shell (passed via child.env_map)
+        // so single-quoted '$HOME', \$HOME, and ${VAR:-default} work natively (D4).
+        var line = self.expandJakeVariables(normalized) catch normalized;
+        if (line.ptr != normalized.ptr) {
             self.expanded_strings.append(self.allocator, line) catch return ExecuteError.OutOfMemory;
         }
 
@@ -2182,13 +2314,20 @@ pub const Executor = struct {
         return self.runCommandWithTimeout(cmd, no_timeout);
     }
 
-    /// Expand {{var}} style Jake variables and positional args ({{$1}}, {{$2}}, {{$@}})
+    /// Expand {{var}} style Jake variables and positional args ({{$1}}, {{$2}}, {{$@}}).
+    /// Supports `\{{` to emit a literal `{{` without interpolation (D8).
     fn expandJakeVariables(self: *Executor, line: []const u8) ![]const u8 {
         var result: std.ArrayListUnmanaged(u8) = .empty;
         errdefer result.deinit(self.allocator);
 
         var i: usize = 0;
         while (i < line.len) {
+            // Escaped literal `\{{` -> `{{`
+            if (line[i] == '\\' and i + 2 < line.len and line[i + 1] == '{' and line[i + 2] == '{') {
+                try result.appendSlice(self.allocator, "{{");
+                i += 3;
+                continue;
+            }
             // Check for {{var}} pattern
             if (i + 1 < line.len and line[i] == '{' and line[i + 1] == '{') {
                 const start = i + 2;
@@ -3090,6 +3229,7 @@ pub const Executor = struct {
                         .each => "each",
                         .ignore => "ignore",
                         .launch => "launch",
+                        .cd => "cd",
                     };
                     stdout.writeAll(dir_name) catch {};
                     stdout.writeAll(self.color.reset()) catch {};
@@ -4713,15 +4853,13 @@ test "@require validates single env var exists" {
     const result = std.process.getEnvVarOwned(std.testing.allocator, "PATH");
     if (result) |path| {
         defer std.testing.allocator.free(path);
-        // PATH exists, test should pass
     } else |_| {
-        // PATH should always exist
         return error.TestSetupFailed;
     }
 
     const source =
-        \\@require PATH
         \\task test:
+        \\    @require PATH
         \\    echo "ok"
     ;
     var lex = @import("../frontend/lexer.zig").Lexer.init(source);
@@ -4732,14 +4870,13 @@ test "@require validates single env var exists" {
     var executor = try Executor.init(std.testing.allocator, &jakefile);
     defer executor.deinit();
 
-    // Should not return an error since PATH exists
     try executor.checkRecipeRequires(&jakefile.recipes[0]);
 }
 
 test "@require fails with clear error when env var missing" {
     const source =
-        \\@require JAKE_TEST_NONEXISTENT_VAR_12345
         \\task test:
+        \\    @require JAKE_TEST_NONEXISTENT_VAR_12345
         \\    echo "ok"
     ;
     var lex = @import("../frontend/lexer.zig").Lexer.init(source);
@@ -4750,20 +4887,18 @@ test "@require fails with clear error when env var missing" {
     var executor = try Executor.init(std.testing.allocator, &jakefile);
     defer executor.deinit();
 
-    // Should return MissingRequiredEnv error
     const err = executor.checkRecipeRequires(&jakefile.recipes[0]);
     try std.testing.expectError(ExecuteError.MissingRequiredEnv, err);
 }
 
 test "@require checks multiple variables in single directive" {
-    // Use platform-appropriate env vars (HOME on Unix, USERPROFILE on Windows)
     const source = if (builtin.os.tag == .windows)
-        \\@require PATH USERPROFILE
         \\task test:
+        \\    @require PATH USERPROFILE
         \\    echo "ok"
     else
-        \\@require PATH HOME
         \\task test:
+        \\    @require PATH HOME
         \\    echo "ok"
     ;
     var lex = @import("../frontend/lexer.zig").Lexer.init(source);
@@ -4778,16 +4913,15 @@ test "@require checks multiple variables in single directive" {
 }
 
 test "@require checks multiple @require directives" {
-    // Use platform-appropriate env vars
     const source = if (builtin.os.tag == .windows)
-        \\@require PATH
-        \\@require USERPROFILE
         \\task test:
+        \\    @require PATH
+        \\    @require USERPROFILE
         \\    echo "ok"
     else
-        \\@require PATH
-        \\@require HOME
         \\task test:
+        \\    @require PATH
+        \\    @require HOME
         \\    echo "ok"
     ;
     var lex = @import("../frontend/lexer.zig").Lexer.init(source);
@@ -4803,8 +4937,8 @@ test "@require checks multiple @require directives" {
 
 test "@require skips validation in dry-run mode" {
     const source =
-        \\@require JAKE_TEST_NONEXISTENT_VAR_12345
         \\task test:
+        \\    @require JAKE_TEST_NONEXISTENT_VAR_12345
         \\    echo "ok"
     ;
     var lex = @import("../frontend/lexer.zig").Lexer.init(source);
@@ -4816,16 +4950,13 @@ test "@require skips validation in dry-run mode" {
     defer executor.deinit();
     executor.ctx.dry_run = true;
 
-    // In dry-run mode, should not fail
     try executor.checkRecipeRequires(&jakefile.recipes[0]);
 }
 
 test "@require with empty value still passes" {
-    // An env var that exists but is empty should still pass
-    // We'll use the environment module to set an empty value
     const source =
-        \\@require PATH
         \\task test:
+        \\    @require PATH
         \\    echo "ok"
     ;
     var lex = @import("../frontend/lexer.zig").Lexer.init(source);
@@ -4836,14 +4967,13 @@ test "@require with empty value still passes" {
     var executor = try Executor.init(std.testing.allocator, &jakefile);
     defer executor.deinit();
 
-    // PATH exists (even if hypothetically empty), should pass
     try executor.checkRecipeRequires(&jakefile.recipes[0]);
 }
 
 test "@require fails on second missing var in list" {
     const source =
-        \\@require PATH JAKE_TEST_NONEXISTENT_VAR_12345
         \\task test:
+        \\    @require PATH JAKE_TEST_NONEXISTENT_VAR_12345
         \\    echo "ok"
     ;
     var lex = @import("../frontend/lexer.zig").Lexer.init(source);
@@ -4854,26 +4984,21 @@ test "@require fails on second missing var in list" {
     var executor = try Executor.init(std.testing.allocator, &jakefile);
     defer executor.deinit();
 
-    // Should fail because JAKE_TEST_NONEXISTENT_VAR_12345 doesn't exist
     const err = executor.checkRecipeRequires(&jakefile.recipes[0]);
     try std.testing.expectError(ExecuteError.MissingRequiredEnv, err);
 }
 
 test "@require works with env vars from dotenv" {
-    // Test that @require checks vars loaded via @dotenv
     var tmp_dir = std.testing.tmpDir(.{});
     defer tmp_dir.cleanup();
 
-    // Create a .env file with a test variable
     const env_file = try tmp_dir.dir.createFile(".env", .{});
     try env_file.writeAll("JAKE_TEST_FROM_DOTENV=hello\n");
     env_file.close();
 
-    // Get absolute path for chdir
     const tmp_path = try tmp_dir.dir.realpathAlloc(std.testing.allocator, ".");
     defer std.testing.allocator.free(tmp_path);
 
-    // Save and change working directory
     const cwd = std.fs.cwd();
     const old_cwd = try cwd.realpathAlloc(std.testing.allocator, ".");
     defer std.testing.allocator.free(old_cwd);
@@ -4882,8 +5007,8 @@ test "@require works with env vars from dotenv" {
 
     const source =
         \\@dotenv
-        \\@require JAKE_TEST_FROM_DOTENV
         \\task test:
+        \\    @require JAKE_TEST_FROM_DOTENV
         \\    echo "ok"
     ;
     var lex = @import("../frontend/lexer.zig").Lexer.init(source);
@@ -4894,19 +5019,17 @@ test "@require works with env vars from dotenv" {
     var executor = try Executor.init(std.testing.allocator, &jakefile);
     defer executor.deinit();
 
-    // Should pass because JAKE_TEST_FROM_DOTENV was loaded from .env
     try executor.checkRecipeRequires(&jakefile.recipes[0]);
 }
 
 test "@require is recipe-scoped: unrelated recipe is unaffected" {
-    // build has no @require; publish requires a missing var. Validating build's
-    // (empty) requires must pass even though publish would fail.
+    // build has no @require; publish requires a missing var in its body.
     const source =
         \\task build:
         \\    echo "ok"
         \\
-        \\@require JAKE_TEST_NONEXISTENT_VAR_12345
         \\task publish:
+        \\    @require JAKE_TEST_NONEXISTENT_VAR_12345
         \\    echo "ok"
     ;
     var lex = @import("../frontend/lexer.zig").Lexer.init(source);
@@ -4917,10 +5040,29 @@ test "@require is recipe-scoped: unrelated recipe is unaffected" {
     var executor = try Executor.init(std.testing.allocator, &jakefile);
     defer executor.deinit();
 
-    // recipes[0] = build (no requires) passes; recipes[1] = publish fails.
     try std.testing.expectEqual(@as(usize, 0), jakefile.recipes[0].requires.len);
     try executor.checkRecipeRequires(&jakefile.recipes[0]);
     try std.testing.expectError(ExecuteError.MissingRequiredEnv, executor.checkRecipeRequires(&jakefile.recipes[1]));
+}
+
+test "top-level @require is always global even when recipes follow" {
+    const source =
+        \\@require JAKE_TEST_NONEXISTENT_VAR_12345
+        \\
+        \\task build:
+        \\    echo "ok"
+    ;
+    var lex = @import("../frontend/lexer.zig").Lexer.init(source);
+    var p = parser.Parser.init(std.testing.allocator, &lex);
+    var jakefile = try p.parseJakefile();
+    defer jakefile.deinit(std.testing.allocator);
+
+    try std.testing.expectEqual(@as(usize, 1), jakefile.directives.len);
+    try std.testing.expectEqual(@as(usize, 0), jakefile.recipes[0].requires.len);
+
+    var executor = try Executor.init(std.testing.allocator, &jakefile);
+    defer executor.deinit();
+    try std.testing.expectError(ExecuteError.MissingRequiredEnv, executor.validateRequiredEnv());
 }
 
 test "@require with no following recipe stays global" {
@@ -6572,7 +6714,7 @@ test "@quiet only applies to next recipe" {
     try std.testing.expect(!normal_recipe.quiet);
 }
 
-test "recipe parameter with default value binds to variable" {
+test "recipe parameter with default value binds to variable and restores after run" {
     const source =
         \\task greet name="World":
         \\    echo "Hello, {{name}}!"
@@ -6586,10 +6728,15 @@ test "recipe parameter with default value binds to variable" {
     defer executor.deinit();
     executor.ctx.dry_run = true;
 
-    try executor.execute("greet");
+    {
+        var saved = try executor.bindRecipeParams(&jakefile.recipes[0]);
+        defer saved.restore(executor.allocator, &executor.variables);
+        try std.testing.expectEqualStrings("World", executor.variables.get("name").?);
+    }
 
-    // After execution, the default value should be bound
-    try std.testing.expectEqualStrings("World", executor.variables.get("name").?);
+    // After execution, bound params are restored and do not leak.
+    try executor.execute("greet");
+    try std.testing.expect(executor.variables.get("name") == null);
 }
 
 test "recipe parameter CLI arg overrides default" {
@@ -6606,17 +6753,15 @@ test "recipe parameter CLI arg overrides default" {
     defer executor.deinit();
     executor.ctx.dry_run = true;
 
-    // Simulate CLI args: jake greet name=Alice
     const args = [_][]const u8{"name=Alice"};
     executor.setPositionalArgs(&args);
 
-    try executor.execute("greet");
-
-    // CLI arg should override default
+    var saved = try executor.bindRecipeParams(&jakefile.recipes[0]);
+    defer saved.restore(executor.allocator, &executor.variables);
     try std.testing.expectEqualStrings("Alice", executor.variables.get("name").?);
 }
 
-test "recipe parameter without default expands to empty if unfilled" {
+test "recipe parameter without default is required when omitted (D5)" {
     const source =
         \\task greet name:
         \\    echo "Hello, {{name}}!"
@@ -6630,9 +6775,7 @@ test "recipe parameter without default expands to empty if unfilled" {
     defer executor.deinit();
     executor.ctx.dry_run = true;
 
-    try executor.execute("greet");
-
-    try std.testing.expectEqualStrings("", executor.variables.get("name").?);
+    try std.testing.expectError(ExecuteError.CommandFailed, executor.execute("greet"));
 }
 
 test "recipe parameters bind bare CLI args positionally" {
@@ -6652,8 +6795,8 @@ test "recipe parameters bind bare CLI args positionally" {
     const args = [_][]const u8{"what is your name"};
     executor.setPositionalArgs(&args);
 
-    try executor.execute("ask");
-
+    var saved = try executor.bindRecipeParams(&jakefile.recipes[0]);
+    defer saved.restore(executor.allocator, &executor.variables);
     try std.testing.expectEqualStrings("what is your name", executor.variables.get("question").?);
 }
 
@@ -6674,8 +6817,8 @@ test "named recipe parameters override positional binding" {
     const args = [_][]const u8{ "environment=production", "us-east-1" };
     executor.setPositionalArgs(&args);
 
-    try executor.execute("deploy");
-
+    var saved = try executor.bindRecipeParams(&jakefile.recipes[0]);
+    defer saved.restore(executor.allocator, &executor.variables);
     try std.testing.expectEqualStrings("production", executor.variables.get("environment").?);
     try std.testing.expectEqualStrings("us-east-1", executor.variables.get("region").?);
 }
@@ -6694,12 +6837,11 @@ test "recipe multiple parameters bind correctly" {
     defer executor.deinit();
     executor.ctx.dry_run = true;
 
-    // Override just one param
     const args = [_][]const u8{"env=prod"};
     executor.setPositionalArgs(&args);
 
-    try executor.execute("deploy");
-
+    var saved = try executor.bindRecipeParams(&jakefile.recipes[0]);
+    defer saved.restore(executor.allocator, &executor.variables);
     try std.testing.expectEqualStrings("prod", executor.variables.get("env").?);
     try std.testing.expectEqualStrings("us-east-1", executor.variables.get("region").?);
 }
@@ -6718,12 +6860,11 @@ test "recipe parameter with quoted value in CLI" {
     defer executor.deinit();
     executor.ctx.dry_run = true;
 
-    // CLI args with value containing spaces (shell would handle quotes)
     const args = [_][]const u8{"name=John Doe"};
     executor.setPositionalArgs(&args);
 
-    try executor.execute("greet");
-
+    var saved = try executor.bindRecipeParams(&jakefile.recipes[0]);
+    defer saved.restore(executor.allocator, &executor.variables);
     try std.testing.expectEqualStrings("John Doe", executor.variables.get("name").?);
 }
 
@@ -6741,13 +6882,11 @@ test "recipe parameter value with equals sign" {
     defer executor.deinit();
     executor.ctx.dry_run = true;
 
-    // CLI arg with value containing equals: expr=2+2=4
     const args = [_][]const u8{"expr=2+2=4"};
     executor.setPositionalArgs(&args);
 
-    try executor.execute("test");
-
-    // Should capture everything after the first equals
+    var saved = try executor.bindRecipeParams(&jakefile.recipes[0]);
+    defer saved.restore(executor.allocator, &executor.variables);
     try std.testing.expectEqualStrings("2+2=4", executor.variables.get("expr").?);
 }
 
@@ -7381,9 +7520,11 @@ test "@cd directive is parsed and stored" {
     var jakefile = try p.parseJakefile();
     defer jakefile.deinit(std.testing.allocator);
 
-    // Verify the recipe has a cd directive
+    // Verify the recipe has a sequential @cd command directive
     const recipe = jakefile.getRecipe("test").?;
-    try std.testing.expectEqualStrings("/tmp", recipe.working_dir.?);
+    try std.testing.expectEqual(@as(usize, 2), recipe.commands.len);
+    try std.testing.expectEqual(parser.Recipe.CommandDirective.cd, recipe.commands[0].directive.?);
+    try std.testing.expectEqualStrings("cd /tmp", recipe.commands[0].line);
 }
 
 test "@cd directive works in dry run" {
@@ -7460,7 +7601,7 @@ test "@cd and @shell combined" {
     executor.ctx.dry_run = true;
 
     const recipe = jakefile.getRecipe("test").?;
-    try std.testing.expectEqualStrings("/tmp", recipe.working_dir.?);
+    try std.testing.expectEqual(parser.Recipe.CommandDirective.cd, recipe.commands[0].directive.?);
     try std.testing.expectEqualStrings("/bin/sh", recipe.shell.?);
 
     try executor.execute("test");
@@ -8240,4 +8381,137 @@ test "terminal success cannot be followed by fallible execution bookkeeping" {
     try executor.execute("test");
     try std.testing.expectEqual(@as(usize, 1), receiver.successes);
     try std.testing.expectEqual(@as(usize, 0), receiver.failures);
+}
+
+test "D8: backslash escapes literal {{ in variable expansion" {
+    const source =
+        \\name = "jake"
+        \\task test:
+        \\    echo "ok"
+    ;
+    var lex = @import("../frontend/lexer.zig").Lexer.init(source);
+    var p = parser.Parser.init(std.testing.allocator, &lex);
+    var jakefile = try p.parseJakefile();
+    defer jakefile.deinit(std.testing.allocator);
+
+    var executor = try Executor.init(std.testing.allocator, &jakefile);
+    defer executor.deinit();
+
+    const expanded = try executor.expandJakeVariables("docker ps --format '\\{{.Names}}' {{name}}");
+    defer executor.allocator.free(expanded);
+    try std.testing.expectEqualStrings("docker ps --format '{{.Names}}' jake", expanded);
+}
+
+test "D6: inline @ignore <cmd> continues on command failure" {
+    const source =
+        \\task test:
+        \\    @ignore exit 1
+        \\    echo "survived"
+    ;
+    var lex = @import("../frontend/lexer.zig").Lexer.init(source);
+    var p = parser.Parser.init(std.testing.allocator, &lex);
+    var jakefile = try p.parseJakefile();
+    defer jakefile.deinit(std.testing.allocator);
+
+    var executor = try Executor.init(std.testing.allocator, &jakefile);
+    defer executor.deinit();
+    executor.ctx.silent = true;
+
+    try executor.execute("test");
+}
+
+test "D8: @each containing @if...@end executes trailing commands inside loop" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const out_path = try tmp.dir.realpathAlloc(std.testing.allocator, ".");
+    defer std.testing.allocator.free(out_path);
+
+    const source = try std.fmt.allocPrint(std.testing.allocator,
+        \\task test:
+        \\    @each one two
+        \\        @if eq({{{{item}}}}, "one")
+        \\            echo "matched:{{{{item}}}}" >> "{s}/log.txt"
+        \\        @end
+        \\        echo "after:{{{{item}}}}" >> "{s}/log.txt"
+        \\    @end
+    , .{ out_path, out_path });
+    defer std.testing.allocator.free(source);
+
+    var lex = @import("../frontend/lexer.zig").Lexer.init(source);
+    var p = parser.Parser.init(std.testing.allocator, &lex);
+    var jakefile = try p.parseJakefile();
+    defer jakefile.deinit(std.testing.allocator);
+
+    var executor = try Executor.init(std.testing.allocator, &jakefile);
+    defer executor.deinit();
+    executor.ctx.silent = true;
+
+    try executor.execute("test");
+    const content = try tmp.dir.readFileAlloc(std.testing.allocator, "log.txt", 4096);
+    defer std.testing.allocator.free(content);
+    try std.testing.expectEqualStrings("matched:one\nafter:one\nafter:two\n", content);
+}
+
+test "D7: sequential @cd changes working directory for subsequent commands only" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.makeDir("dir_a");
+    try tmp.dir.makeDir("dir_b");
+    const root_path = try tmp.dir.realpathAlloc(std.testing.allocator, ".");
+    defer std.testing.allocator.free(root_path);
+
+    const source = try std.fmt.allocPrint(std.testing.allocator,
+        \\task test:
+        \\    @cd "{s}/dir_a"
+        \\    touch from_a.txt
+        \\    @cd "{s}/dir_b"
+        \\    touch from_b.txt
+    , .{ root_path, root_path });
+    defer std.testing.allocator.free(source);
+
+    var lex = @import("../frontend/lexer.zig").Lexer.init(source);
+    var p = parser.Parser.init(std.testing.allocator, &lex);
+    var jakefile = try p.parseJakefile();
+    defer jakefile.deinit(std.testing.allocator);
+
+    var executor = try Executor.init(std.testing.allocator, &jakefile);
+    defer executor.deinit();
+    executor.ctx.silent = true;
+
+    try executor.execute("test");
+    try tmp.dir.access("dir_a/from_a.txt", .{});
+    try tmp.dir.access("dir_b/from_b.txt", .{});
+    try std.testing.expectError(error.FileNotFound, tmp.dir.access("dir_a/from_b.txt", .{}));
+}
+
+test "D5: CLI positional_args apply only to invoked target recipe, not dependencies" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const out_path = try tmp.dir.realpathAlloc(std.testing.allocator, ".");
+    defer std.testing.allocator.free(out_path);
+
+    const source = try std.fmt.allocPrint(std.testing.allocator,
+        \\task dep mode="default_dep":
+        \\    echo "dep:{{{{mode}}}}" >> "{s}/params.txt"
+        \\
+        \\task main mode="default_main": [dep]
+        \\    echo "main:{{{{mode}}}}" >> "{s}/params.txt"
+    , .{ out_path, out_path });
+    defer std.testing.allocator.free(source);
+
+    var lex = @import("../frontend/lexer.zig").Lexer.init(source);
+    var p = parser.Parser.init(std.testing.allocator, &lex);
+    var jakefile = try p.parseJakefile();
+    defer jakefile.deinit(std.testing.allocator);
+
+    var executor = try Executor.init(std.testing.allocator, &jakefile);
+    defer executor.deinit();
+    executor.ctx.silent = true;
+    const cli = [_][]const u8{"release"};
+    executor.setPositionalArgs(&cli);
+
+    try executor.execute("main");
+    const content = try tmp.dir.readFileAlloc(std.testing.allocator, "params.txt", 4096);
+    defer std.testing.allocator.free(content);
+    try std.testing.expectEqualStrings("dep:default_dep\nmain:release\n", content);
 }
