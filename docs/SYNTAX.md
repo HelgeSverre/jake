@@ -280,7 +280,7 @@ Appear at the top level of a Jakefile (not indented).
 | `@import`   | Import another Jakefile                                                    | `@import "jake/ci.jake" as ci`       |
 | `@rooted`   | Resolve this file's relative paths against its own directory when imported | `@rooted`                            |
 | `@dotenv`   | Load environment file                                                      | `@dotenv .env.local`                 |
-| `@require`  | Require environment variables globally (applies to every recipe)           | `@require NODE_ENV API_KEY`          |
+| `@require`  | Require environment variables globally (separated by blank line or non-recipe) | `@require NODE_ENV API_KEY`          |
 | `@export`   | Export variable to environment                                             | `@export PATH = $PATH:./bin`         |
 | `@pre`      | Global pre-hook                                                            | `@pre echo "Starting..."`            |
 | `@post`     | Global post-hook                                                           | `@post echo "Done!"`                 |
@@ -358,6 +358,7 @@ Appear immediately before a recipe definition (not inside recipe bodies — plac
 | `@timeout`  | Recipe execution timeout        | `@timeout 5m`               |
 | `@platform` | OS-specific recipe              | `@platform macos linux`     |
 | `@needs`    | Require commands (recipe-level) | `@needs docker kubectl`     |
+| `@require`  | Require env vars (recipe-level) | `@require API_KEY`          |
 | `@cd`       | Set initial working directory   | `@cd packages/web`          |
 | `@shell`    | Set shell interpreter           | `@shell bash`               |
 

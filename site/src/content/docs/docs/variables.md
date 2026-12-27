@@ -158,15 +158,15 @@ Supported escapes (double-quoted / unquoted): `\n`, `\t`, `\r`, `\\`, `\"`, `\'`
 
 ## Requiring Variables
 
-Validate required environment variables. Top-level `@require` applies globally to every recipe; place `@require` inside a recipe body to scope it to that recipe only:
+Validate required environment variables. A top-level `@require` followed by a blank line (or another non-recipe directive/variable) applies globally to every recipe; stack `@require` immediately above a recipe (no blank line) or place it inside the recipe body to scope it to that recipe only:
 
 ```jake
-# Global requirement
+# Global requirement (blank line separates it from recipes)
 @require DATABASE_URL
 
+# Recipe-scoped requirement (stacked directly on the recipe)
+@require API_KEY
 task deploy:
-    # Recipe-scoped requirement
-    @require API_KEY
     echo "Deploying with $API_KEY"
 ```
 

@@ -367,6 +367,8 @@ pub const Parser = struct {
     pending_default: bool,
     pending_doc_comment: ?[]const u8,
     pending_needs: std.ArrayListUnmanaged(NeedsRequirement),
+    pending_requires: std.ArrayListUnmanaged([]const u8),
+    pending_requires_line: usize = 0,
     pending_timeout: ?u64,
     pending_working_dir: ?[]const u8 = null,
     pending_shell: ?[]const u8 = null,
@@ -405,6 +407,8 @@ pub const Parser = struct {
             .pending_default = false,
             .pending_doc_comment = null,
             .pending_needs = .empty,
+            .pending_requires = .empty,
+            .pending_requires_line = 0,
             .pending_timeout = null,
             .pending_working_dir = null,
             .pending_shell = null,
@@ -441,6 +445,7 @@ pub const Parser = struct {
         self.pending_aliases.deinit(self.allocator);
         self.pending_only_os.deinit(self.allocator);
         self.pending_needs.deinit(self.allocator);
+        self.pending_requires.deinit(self.allocator);
     }
 
     fn advance(self: *Parser) void {
@@ -470,9 +475,14 @@ pub const Parser = struct {
 
         while (self.current.tag == .newline or self.current.tag == .comment) {
             if (self.current.tag == .newline) {
-                // Two consecutive newlines = blank line, clear doc comment
+                // Two consecutive newlines = blank line: clear doc comment, and
+                // flush a standalone top-level `@require` as a global directive
+                // (matching how doc comments detach across blank lines).
                 if (saw_blank_line) {
                     self.pending_doc_comment = null;
+                    if (self.danglingDirectiveMessage() == null) {
+                        try self.flushPendingRequiresAsGlobal();
+                    }
                 }
                 saw_blank_line = true;
             } else if (self.current.tag == .comment) {
@@ -600,11 +610,27 @@ pub const Parser = struct {
 
     /// Reject a recipe-prefix directive left dangling by whatever is about to be
     /// parsed. Call before any top-level element that cannot consume one.
+    /// Any standalone top-level `@require` without other pending recipe metadata
+    /// flushes as a global directive.
     fn rejectDanglingDirective(self: *Parser) ParseError!void {
         if (self.danglingDirectiveMessage()) |message| {
             self.setError(message, null);
             return ParseError.UnexpectedToken;
         }
+        try self.flushPendingRequiresAsGlobal();
+    }
+
+    fn flushPendingRequiresAsGlobal(self: *Parser) ParseError!void {
+        if (self.pending_requires.items.len == 0) return;
+        const owned_args = self.pending_requires.toOwnedSlice(self.allocator) catch return ParseError.OutOfMemory;
+        errdefer self.allocator.free(owned_args);
+        const line = self.pending_requires_line;
+        self.pending_requires_line = 0;
+        self.directives.append(self.allocator, .{
+            .kind = .require,
+            .args = owned_args,
+            .line = line,
+        }) catch return ParseError.OutOfMemory;
     }
 
     /// Consume and return pending silent flag, clearing it for the next recipe
@@ -669,31 +695,25 @@ pub const Parser = struct {
         return sh;
     }
 
-    /// Top-level `@require FOO BAR` — always a global directive validated on
-    /// execution. Use body-level `@require` inside a recipe for recipe-scoped
-    /// environment checks.
+    /// Top-level `@require FOO BAR` — attaches to the immediately following
+    /// recipe when stacked without a blank line (matching `@needs`/`@group` and
+    /// doc comments), or flushes as a global directive when followed by a blank
+    /// line, another non-recipe top-level element, or EOF.
     fn parseRequireDirective(self: *Parser) ParseError!void {
-        try self.rejectDanglingDirective();
         self.advance(); // consume `require`
-        var args: std.ArrayListUnmanaged([]const u8) = .empty;
-        errdefer args.deinit(self.allocator);
+        if (self.pending_requires.items.len == 0) {
+            self.pending_requires_line = self.directive_line;
+        }
         while (self.current.tag != .newline and self.current.tag != .eof and self.current.tag != .comment) {
             if (self.isNameToken() or self.current.tag == .string) {
                 const name = if (self.current.tag == .string)
                     stripQuotes(self.slice(self.current))
                 else
                     self.slice(self.current);
-                args.append(self.allocator, name) catch return ParseError.OutOfMemory;
+                self.pending_requires.append(self.allocator, name) catch return ParseError.OutOfMemory;
             }
             self.advance();
         }
-        const owned_args = args.toOwnedSlice(self.allocator) catch return ParseError.OutOfMemory;
-        errdefer self.allocator.free(owned_args);
-        self.directives.append(self.allocator, .{
-            .kind = .require,
-            .args = owned_args,
-            .line = self.directive_line,
-        }) catch return ParseError.OutOfMemory;
     }
 
     /// Parse timeout value from string (e.g., "30s", "5m", "2h")
@@ -1385,7 +1405,19 @@ pub const Parser = struct {
         const needs = try self.consumePendingNeeds();
         errdefer self.allocator.free(needs);
 
-        const requires = info.requires.toOwnedSlice(self.allocator) catch return ParseError.OutOfMemory;
+        // Combine any stacked prefix `@require` with body-level `@require`
+        if (self.pending_requires.items.len > 0) {
+            for (info.requires.items) |req| {
+                self.pending_requires.append(self.allocator, req) catch return ParseError.OutOfMemory;
+            }
+            info.requires.deinit(self.allocator);
+            info.requires.* = .empty;
+            self.pending_requires_line = 0;
+        }
+        const requires = if (self.pending_requires.items.len > 0)
+            (self.pending_requires.toOwnedSlice(self.allocator) catch return ParseError.OutOfMemory)
+        else
+            (info.requires.toOwnedSlice(self.allocator) catch return ParseError.OutOfMemory);
         errdefer self.allocator.free(requires);
 
         const owned_deps: []const []const u8 = if (info.deps) |d|
@@ -1884,6 +1916,39 @@ test "doc comment preserved across header inline comment and blank line before b
     try std.testing.expectEqual(@as(usize, 2), jakefile.recipes.len);
     try std.testing.expect(jakefile.recipes[0].doc_comment == null);
     try std.testing.expectEqualStrings("Build docs", jakefile.recipes[1].doc_comment.?);
+}
+
+test "require directive supports global blank-line, stacked prefix, and body-level scopes" {
+    const source =
+        \\@require GLOBAL_KEY
+        \\
+        \\@group ext
+        \\@desc "Publish"
+        \\@needs git
+        \\@require PREFIX_KEY
+        \\task publish:
+        \\    @require BODY_KEY
+        \\    echo "publishing"
+        \\
+        \\task build:
+        \\    echo "building"
+    ;
+    var lex = Lexer.init(source);
+    var p = Parser.init(std.testing.allocator, &lex);
+    var jf = try p.parseJakefile();
+    defer jf.deinit(std.testing.allocator);
+
+    try std.testing.expectEqual(@as(usize, 1), jf.directives.len);
+    try std.testing.expectEqual(Directive.Kind.require, jf.directives[0].kind);
+    try std.testing.expectEqual(@as(usize, 1), jf.directives[0].args.len);
+    try std.testing.expectEqualStrings("GLOBAL_KEY", jf.directives[0].args[0]);
+
+    try std.testing.expectEqual(@as(usize, 2), jf.recipes.len);
+    try std.testing.expectEqualStrings("publish", jf.recipes[0].name);
+    try std.testing.expectEqual(@as(usize, 2), jf.recipes[0].requires.len);
+    try std.testing.expectEqualStrings("PREFIX_KEY", jf.recipes[0].requires[0]);
+    try std.testing.expectEqualStrings("BODY_KEY", jf.recipes[0].requires[1]);
+    try std.testing.expectEqual(@as(usize, 0), jf.recipes[1].requires.len);
 }
 
 test "parse recipe with deps" {

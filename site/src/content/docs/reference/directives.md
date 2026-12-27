@@ -13,7 +13,7 @@ Placed at the top level of a Jakefile (outside any recipe).
 | `@dotenv`                | Load `.env` from the current working directory                                                                         |
 | `@dotenv "path"`         | Load a specific env file                                                                                               |
 | `@export VAR=value`      | Export an environment variable to all subprocess commands                                                              |
-| `@require VAR...`          | Require environment variables globally (applies to all recipes; for a single recipe, place `@require` inside its body) |
+| `@require VAR...`          | Require environment variables globally when separated by a blank line or non-recipe element; stack immediately above a recipe (or inside its body) for recipe-scoped checks |
 | `@import "path"`           | Import all recipes from another Jakefile                                                                               |
 | `@import "path" as name`   | Import with a namespace prefix (recipes become `name.recipe`)                                                          |
 | `@rooted`                  | Resolve this file's recipe relative paths (`@cd`, `file` targets) against its own directory when imported (see below)  |
@@ -73,6 +73,7 @@ Placed immediately before a recipe definition (no blank lines between).
 | `@hidden`           | Hide from `jake --list` (same as `_` name prefix)            |
 | `@timeout duration` | Kill the recipe if it runs longer than `duration`            |
 | `@needs cmd...`     | Require commands to exist in PATH before running             |
+| `@require VAR...`   | Require environment variables before running this recipe     |
 | `@cd path`          | Set initial working directory for this recipe                |
 | `@shell name`       | Set shell interpreter for this recipe (e.g., `bash`, `fish`) |
 

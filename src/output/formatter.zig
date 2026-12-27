@@ -541,6 +541,14 @@ fn renderRecipe(writer: anytype, recipe: *const Recipe) !void {
         try writer.writeByte('\n');
     }
 
+    if (recipe.requires.len > 0) {
+        try writer.writeAll("@require");
+        for (recipe.requires) |var_name| {
+            try writer.print(" {s}", .{var_name});
+        }
+        try writer.writeByte('\n');
+    }
+
     if (recipe.working_dir) |dir| {
         try writer.print("@cd {s}\n", .{dir});
     }
@@ -583,15 +591,6 @@ fn renderRecipe(writer: anytype, recipe: *const Recipe) !void {
     }
 
     try writer.writeByte('\n');
-
-    // Recipe-scoped @require (body-level per D2)
-    if (recipe.requires.len > 0) {
-        try writer.writeAll("    @require");
-        for (recipe.requires) |var_name| {
-            try writer.print(" {s}", .{var_name});
-        }
-        try writer.writeByte('\n');
-    }
 
     // Recipe hooks
     for (recipe.pre_hooks) |hook| {
