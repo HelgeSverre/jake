@@ -1,754 +1,930 @@
 ---
-import BaseLayout from '../layouts/BaseLayout.astro';
-import { Package, Sparkles, Zap, RefreshCw, FolderInput, GitBranch, Anchor, Globe, FileCode, Terminal, Layers, Shield, Clock, Eye, Play, Search, CheckCircle, AlertTriangle, ArrowRight } from 'lucide-astro';
+import BaseLayout from "../layouts/BaseLayout.astro";
+import InstallBar from "../components/InstallBar.astro";
+import CodeWindow from "../components/CodeWindow.astro";
+import {
+    Package,
+    Zap,
+    Anchor,
+    FolderInput,
+    RefreshCw,
+    Monitor,
+    GitBranch,
+    ShieldCheck,
+    Sparkles,
+    Terminal,
+    FileCode,
+    ArrowRight,
+    Check,
+    Layers,
+} from "lucide-astro";
 
-const features = [
-  {
-    icon: Package,
-    title: 'File Dependencies',
-    description: 'Like Make, track file modifications and only rebuild what changed. Glob patterns included.',
-  },
-  {
-    icon: Sparkles,
-    title: 'Clean Syntax',
-    description: 'No cryptic symbols or tab sensitivity. Just readable, maintainable build scripts.',
-  },
-  {
-    icon: Zap,
-    title: 'Parallel Execution',
-    description: 'Run independent tasks simultaneously. Automatic job scheduling with -j flag.',
-  },
-  {
-    icon: RefreshCw,
-    title: 'Watch Mode',
-    description: 'Built-in file watching. Re-run tasks automatically when sources change.',
-  },
-  {
-    icon: FolderInput,
-    title: 'Import System',
-    description: 'Split large Jakefiles into modules. Namespaced imports prevent collisions.',
-  },
-  {
-    icon: GitBranch,
-    title: 'Conditionals',
-    description: 'if/elif/else logic in your tasks. Check env vars, file existence, and more.',
-  },
-  {
-    icon: Anchor,
-    title: 'Pre/Post Hooks',
-    description: 'Run setup and cleanup commands automatically. Global or per-task hooks.',
-  },
-  {
-    icon: Globe,
-    title: '.env Loading',
-    description: 'Load environment variables from .env files. Multiple files supported.',
-  },
-];
-
-// Code examples as raw HTML strings to avoid escaping issues
-const heroCode = `<span class="text-syntax-comment"># Variables</span>
-<span class="text-syntax-variable">app_name</span> = <span class="text-syntax-string">"myapp"</span>
-
-<span class="text-syntax-comment"># Load environment</span>
+// 100% valid Jake v0.10.0 syntax throughout
+const heroJakefile = `<span class="text-syntax-comment"># Configuration & environment</span>
+<span class="text-syntax-variable">app</span> = <span class="text-syntax-string">"myapp"</span>
 <span class="text-syntax-keyword">@dotenv</span>
 
-<span class="text-syntax-comment"># Default task</span>
+<span class="text-syntax-comment"># File target — SHA-256 content-hashed rebuilds</span>
+<span class="text-syntax-keyword">file</span> <span class="text-syntax-function">dist/app</span>: <span class="text-text-secondary">src/**/*.rs Cargo.toml</span>
+    cargo build --release
+    cp target/release/<span class="text-syntax-variable">{{app}}</span> dist/app
+
 <span class="text-syntax-keyword">@default</span>
-<span class="text-syntax-keyword">task</span> <span class="text-syntax-function">build</span>:
-    <span class="text-syntax-keyword">@description</span> <span class="text-syntax-string">"Build the application"</span>
-    cargo build --release
+<span class="text-syntax-keyword">@desc</span> <span class="text-syntax-string">"Build and verify the project"</span>
+<span class="text-syntax-keyword">task</span> <span class="text-syntax-function">build</span>: [dist/app, test]
 
-<span class="text-syntax-comment"># File target - only rebuilds when changed</span>
-<span class="text-syntax-keyword">file</span> <span class="text-syntax-function">dist/app</span>: <span class="text-text-secondary">src/**/*.rs</span>
-    cargo build --release
-    cp target/release/<span class="text-syntax-variable">{{app_name}}</span> dist/app
+<span class="text-syntax-keyword">@desc</span> <span class="text-syntax-string">"Run unit tests"</span>
+<span class="text-syntax-keyword">task</span> <span class="text-syntax-function">test</span>:
+    cargo test
 
-<span class="text-syntax-comment"># Conditional logic</span>
-<span class="text-syntax-keyword">task</span> <span class="text-syntax-function">deploy</span>: [build, test]
-    <span class="text-syntax-keyword">@confirm</span> <span class="text-syntax-string">"Deploy to production?"</span>
-    <span class="text-syntax-keyword">@if</span> <span class="text-syntax-function">env</span>(CI)
-        ./scripts/deploy-ci.sh
-    <span class="text-syntax-keyword">@else</span>
-        ./scripts/deploy-local.sh
-    <span class="text-syntax-keyword">@end</span>`;
+<span class="text-syntax-keyword">@require</span> DEPLOY_TOKEN
+<span class="text-syntax-keyword">@needs</span> rsync
+<span class="text-syntax-keyword">@desc</span> <span class="text-syntax-string">"Deploy to environment"</span>
+<span class="text-syntax-keyword">task</span> <span class="text-syntax-function">deploy</span> <span class="text-syntax-variable">env</span>=<span class="text-syntax-string">"staging"</span>: [build]
+    <span class="text-syntax-keyword">@if</span> <span class="text-syntax-function">eq</span>(<span class="text-syntax-variable">{{env}}</span>, <span class="text-syntax-string">"prod"</span>) &amp;&amp; !<span class="text-syntax-function">env</span>(CI)
+        <span class="text-syntax-keyword">@confirm</span> <span class="text-syntax-string">"Deploy to production?"</span>
+    <span class="text-syntax-keyword">@end</span>
+    ./scripts/deploy.sh <span class="text-syntax-variable">{{env}}</span>`;
+
+const heroTerminal = `<span class="text-text-muted">$</span> jake -j4 deploy <span class="text-syntax-variable">env=staging</span>
+
+<span class="text-jake-strong">→</span> dist/app   <span class="text-text-muted">│</span> <span class="text-jake-strong">→</span> test
+<span class="text-emerald-400">✓</span> test       <span class="text-text-muted">0.48s</span>
+<span class="text-emerald-400">✓</span> dist/app   <span class="text-text-muted">1.92s</span>  <span class="text-text-muted">(sha256 cached)</span>
+<span class="text-jake-strong">→</span> build
+<span class="text-emerald-400">✓</span> build      <span class="text-text-muted">0.00s</span>
+<span class="text-jake-strong">→</span> deploy
+  ./scripts/deploy.sh staging
+<span class="text-emerald-400">✓</span> deploy     <span class="text-text-muted">0.84s</span>
+
+<span class="text-text-secondary">Successfully ran 4 tasks in 2.76s</span>
+
+<span class="text-text-muted">$</span> jake build   <span class="text-syntax-comment"># run again with no changes</span>
+<span class="text-text-muted">⊘</span> dist/app   <span class="text-text-muted">(up to date)</span>
+<span class="text-emerald-400">✓</span> test       <span class="text-text-muted">0.46s</span>
+<span class="text-emerald-400">✓</span> build      <span class="text-text-muted">0.00s</span>`;
 
 const makeCode = `<span class="text-syntax-variable">CC</span> = gcc
 <span class="text-syntax-variable">CFLAGS</span> = -Wall
 
 <span class="text-syntax-keyword">.PHONY</span>: all clean test
 
-<span class="text-syntax-function">all</span>: build test
+<span class="text-syntax-function">all</span>: app test
 
-<span class="text-syntax-function">build</span>: main.o utils.o
-	<span class="text-syntax-variable">$(CC)</span> -o app main.o utils.o
+<span class="text-syntax-function">app</span>: $(wildcard src/*.c)
+	<span class="text-syntax-variable">$(CC)</span> <span class="text-syntax-variable">$(CFLAGS)</span> -o <span class="text-syntax-variable">$@</span> <span class="text-syntax-variable">$^</span>
 
-<span class="text-syntax-function">%.o</span>: %.c
-	<span class="text-syntax-variable">$(CC)</span> <span class="text-syntax-variable">$(CFLAGS)</span> -c <span class="text-syntax-variable">$&lt;</span>
-
-<span class="text-syntax-function">test</span>: build
+<span class="text-syntax-function">test</span>: app
 	./run_tests.sh
 
 <span class="text-syntax-function">clean</span>:
-	rm -f *.o app`;
+	rm -f app`;
 
-const justCode = `<span class="text-syntax-variable">cc</span> := "gcc"
-<span class="text-syntax-variable">cflags</span> := "-Wall"
+const justCode = `<span class="text-syntax-variable">cc</span> := <span class="text-syntax-string">"gcc"</span>
+<span class="text-syntax-variable">cflags</span> := <span class="text-syntax-string">"-Wall"</span>
 
 <span class="text-syntax-function">default</span>: all
 
 <span class="text-syntax-function">all</span>: build test
 
+<span class="text-syntax-comment"># Recompiles on every run</span>
 <span class="text-syntax-function">build</span>:
-    <span class="text-syntax-variable">{{cc}}</span> <span class="text-syntax-variable">{{cflags}}</span> -c main.c
-    <span class="text-syntax-variable">{{cc}}</span> <span class="text-syntax-variable">{{cflags}}</span> -c utils.c
-    <span class="text-syntax-variable">{{cc}}</span> -o app main.o utils.o
+    <span class="text-syntax-variable">{{cc}}</span> <span class="text-syntax-variable">{{cflags}}</span> -o app src/*.c
 
 <span class="text-syntax-function">test</span>: build
     ./run_tests.sh
 
 <span class="text-syntax-function">clean</span>:
-    rm -f *.o app`;
+    rm -f app`;
 
 const jakeCode = `<span class="text-syntax-variable">cc</span> = <span class="text-syntax-string">"gcc"</span>
 <span class="text-syntax-variable">cflags</span> = <span class="text-syntax-string">"-Wall"</span>
 
 <span class="text-syntax-keyword">@default</span>
-<span class="text-syntax-keyword">task</span> <span class="text-syntax-function">all</span>: [build, test]
+<span class="text-syntax-keyword">task</span> <span class="text-syntax-function">all</span>: [app, test]
 
-<span class="text-syntax-comment"># Only rebuilds when sources change!</span>
-<span class="text-syntax-keyword">file</span> <span class="text-syntax-function">app</span>: <span class="text-text-secondary">*.c</span>
-    <span class="text-syntax-variable">{{cc}}</span> <span class="text-syntax-variable">{{cflags}}</span> -o app *.c
+<span class="text-syntax-comment"># Skips when inputs match SHA-256</span>
+<span class="text-syntax-keyword">file</span> <span class="text-syntax-function">app</span>: <span class="text-text-secondary">src/**/*.c</span>
+    <span class="text-syntax-variable">{{cc}}</span> <span class="text-syntax-variable">{{cflags}}</span> -o app src/*.c
 
 <span class="text-syntax-keyword">task</span> <span class="text-syntax-function">test</span>: [app]
     ./run_tests.sh
 
 <span class="text-syntax-keyword">task</span> <span class="text-syntax-function">clean</span>:
-    rm -f *.o app`;
+    rm -f app`;
 
-const watchExample = `<span class="text-syntax-comment"># Terminal</span>
-<span class="text-text-muted">$</span> jake -w build
-
-<span class="text-text-muted"># Output:</span>
-<span class="text-syntax-function">Watching</span> src/**/*.ts
-<span class="text-green-500">✓</span> build <span class="text-text-muted">(0.42s)</span>
-
-<span class="text-text-muted"># Edit a file...</span>
-<span class="text-syntax-variable">Changed:</span> src/index.ts
-<span class="text-green-500">✓</span> build <span class="text-text-muted">(0.18s)</span>`;
-
-const parallelExample = `<span class="text-syntax-keyword">task</span> <span class="text-syntax-function">all</span>: [frontend, backend, docs]
-    <span class="text-syntax-keyword">@description</span> <span class="text-syntax-string">"Build everything"</span>
-
-<span class="text-syntax-keyword">task</span> <span class="text-syntax-function">frontend</span>:
-    npm run build
-
-<span class="text-syntax-keyword">task</span> <span class="text-syntax-function">backend</span>:
-    cargo build --release
-
-<span class="text-syntax-keyword">task</span> <span class="text-syntax-function">docs</span>:
-    mkdocs build
-
-<span class="text-syntax-comment"># Run with 4 parallel jobs</span>
-<span class="text-text-muted">$</span> jake -j4 all`;
-
-const importsExample = `<span class="text-syntax-comment"># Jakefile</span>
-<span class="text-syntax-keyword">@import</span> <span class="text-syntax-string">"scripts/docker.jake"</span> <span class="text-syntax-keyword">as</span> docker
-<span class="text-syntax-keyword">@import</span> <span class="text-syntax-string">"scripts/deploy.jake"</span> <span class="text-syntax-keyword">as</span> deploy
-
-<span class="text-syntax-keyword">task</span> <span class="text-syntax-function">release</span>: [build, docker.push]
-    <span class="text-syntax-keyword">@confirm</span> <span class="text-syntax-string">"Deploy to production?"</span>
-    deploy.production
-
-<span class="text-syntax-comment"># Usage:</span>
-<span class="text-text-muted">$</span> jake docker.build
-<span class="text-text-muted">$</span> jake deploy.staging`;
-
-const hooksExample = `<span class="text-syntax-comment"># Global hooks</span>
-<span class="text-syntax-keyword">@pre</span> echo <span class="text-syntax-string">"Starting build..."</span>
-<span class="text-syntax-keyword">@post</span> echo <span class="text-syntax-string">"Build complete!"</span>
-
-<span class="text-syntax-comment"># Per-task hooks</span>
-<span class="text-syntax-keyword">task</span> <span class="text-syntax-function">test</span>:
-    <span class="text-syntax-keyword">@pre</span> docker-compose up -d
-    npm test
-    <span class="text-syntax-keyword">@post</span> docker-compose down
-
-<span class="text-syntax-comment"># Error handling</span>
-<span class="text-syntax-keyword">@on_error</span> notify <span class="text-syntax-string">"Build failed!"</span>`;
-
-// Deep-dive section examples
-const incrementalBuildExample = `<span class="text-syntax-comment"># File target with glob pattern</span>
+const deepDives = [
+    {
+        id: "incremental",
+        index: "01",
+        tabLabel: "Incremental Builds",
+        eyebrow: "The Make Advantage",
+        title: "Skip work that hasn't changed",
+        description:
+            "File targets hash matched inputs with SHA-256 and chain into multi-stage pipelines. If an input's bytes didn't change, the stage is skipped—even in parallel -j runs or @rooted submodules.",
+        bullets: [
+            "Native recursive globs like src/**/*.ts without $(wildcard ...)",
+            "Content hashing catches edits even when mtimes match",
+            "Automatic atomic .jake/cache persistence",
+        ],
+        href: "/features/file-targets",
+        linkLabel: "Explore File Targets",
+        codeTitle: "Jakefile",
+        code: `<span class="text-syntax-comment"># Stage 1: bundle TypeScript</span>
 <span class="text-syntax-keyword">file</span> <span class="text-syntax-function">dist/bundle.js</span>: <span class="text-text-secondary">src/**/*.ts</span>
     esbuild src/index.ts --bundle --outfile=dist/bundle.js
 
-<span class="text-syntax-comment"># Chain file targets together</span>
+<span class="text-syntax-comment"># Stage 2: minify only when bundle changes</span>
 <span class="text-syntax-keyword">file</span> <span class="text-syntax-function">dist/app.min.js</span>: <span class="text-text-secondary">dist/bundle.js</span>
     terser dist/bundle.js -o dist/app.min.js
 
-<span class="text-syntax-comment"># Tasks can depend on file targets</span>
+<span class="text-syntax-keyword">@desc</span> <span class="text-syntax-string">"Build production assets"</span>
 <span class="text-syntax-keyword">task</span> <span class="text-syntax-function">build</span>: [dist/app.min.js]
-    echo <span class="text-syntax-string">"Build complete!"</span>`;
+    echo <span class="text-syntax-string">"Build complete!"</span>`,
+        outputTitle: "jake build",
+        output: `<span class="text-text-muted">$</span> jake build
+<span class="text-jake-strong">→</span> dist/bundle.js
+<span class="text-emerald-400">✓</span> dist/bundle.js  <span class="text-text-muted">0.42s</span>
+<span class="text-jake-strong">→</span> dist/app.min.js
+<span class="text-emerald-400">✓</span> dist/app.min.js <span class="text-text-muted">0.18s</span>
+<span class="text-jake-strong">→</span> build
+<span class="text-emerald-400">✓</span> build           <span class="text-text-muted">0.01s</span>
 
-const incrementalOutput = `<span class="text-text-muted">$</span> jake build
-<span class="text-jake">→</span> dist/bundle.js
-  esbuild src/index.ts --bundle --outfile=dist/bundle.js
-<span class="text-green-500">✓</span> dist/bundle.js <span class="text-text-muted">(0.42s)</span>
-<span class="text-jake">→</span> dist/app.min.js
-  terser dist/bundle.js -o dist/app.min.js
-<span class="text-green-500">✓</span> dist/app.min.js <span class="text-text-muted">(0.18s)</span>
-<span class="text-jake">→</span> build
-  echo "Build complete!"
-<span class="text-green-500">✓</span> build <span class="text-text-muted">(0.01s)</span>
-
-<span class="text-text-muted">$</span> jake build  <span class="text-syntax-comment"># Run again - no changes!</span>
-<span class="text-text-muted">⊘</span> dist/bundle.js <span class="text-text-muted">(up to date)</span>
+<span class="text-text-muted">$</span> jake build   <span class="text-syntax-comment"># no files changed</span>
+<span class="text-text-muted">⊘</span> dist/bundle.js  <span class="text-text-muted">(up to date)</span>
 <span class="text-text-muted">⊘</span> dist/app.min.js <span class="text-text-muted">(up to date)</span>
-<span class="text-green-500">✓</span> build <span class="text-text-muted">(0.01s)</span>`;
-
-const devExperienceExample = `<span class="text-syntax-comment"># Clear, descriptive task definitions</span>
-<span class="text-syntax-keyword">@group</span> build
-<span class="text-syntax-keyword">@desc</span> <span class="text-syntax-string">"Build the application for production"</span>
-<span class="text-syntax-keyword">task</span> <span class="text-syntax-function">build</span> <span class="text-syntax-variable">mode</span>=<span class="text-syntax-string">"release"</span>:
-    cargo build --<span class="text-syntax-variable">{{mode}}</span>
-
-<span class="text-syntax-comment"># Aliases for common shortcuts</span>
-<span class="text-syntax-keyword">task</span> <span class="text-syntax-function">build</span> | <span class="text-syntax-function">b</span> | <span class="text-syntax-function">compile</span>:
-    cargo build
-
-<span class="text-syntax-comment"># Private helpers (hidden from -l)</span>
-<span class="text-syntax-keyword">task</span> <span class="text-syntax-function">_setup-env</span>:
-    <span class="text-syntax-keyword">@quiet</span>
-    export NODE_ENV=production`;
-
-const devExperienceOutput = `<span class="text-text-muted">$</span> jake buidl  <span class="text-syntax-comment"># Oops, typo!</span>
-<span class="text-red-500">error:</span> Recipe 'buidl' not found
-<span class="text-text-secondary">Did you mean:</span> <span class="text-jake">build</span>?
-
-<span class="text-text-muted">$</span> jake -s build  <span class="text-syntax-comment"># Inspect recipe</span>
-<span class="text-jake">Recipe:</span> build
-<span class="text-text-secondary">Type:</span>    task
-<span class="text-text-secondary">Group:</span>   build
-<span class="text-text-secondary">Desc:</span>    Build the application for production
-<span class="text-text-secondary">Aliases:</span> b, compile
-
-<span class="text-text-secondary">Parameters:</span>
-  mode <span class="text-text-muted">(default: "release")</span>
-
-<span class="text-text-secondary">Commands:</span>
-  cargo build --{{mode}}`;
-
-const executionExample = `<span class="text-syntax-comment"># Parallel task execution</span>
+<span class="text-emerald-400">✓</span> build           <span class="text-text-muted">0.01s</span>`,
+    },
+    {
+        id: "execution",
+        index: "02",
+        tabLabel: "Parallel & Watch",
+        eyebrow: "Built for Speed",
+        title: "Concurrent jobs & instant feedback loops",
+        description:
+            "Jake builds a topological graph and dispatches independent recipes across a native thread pool. Pair with built-in watch mode (-w) to rebuild on save and auto-reload the Jakefile itself.",
+        bullets: [
+            "Parallel dependency resolution with -j or -j4",
+            "Watch mode with is_watching() for fast dev paths",
+            "Boolean @if conditionals with !, &&, ||, and parentheses",
+        ],
+        href: "/features/parallel-execution",
+        linkLabel: "Explore Parallel Execution",
+        codeTitle: "Jakefile",
+        code: `<span class="text-syntax-keyword">@desc</span> <span class="text-syntax-string">"Build all targets in parallel"</span>
 <span class="text-syntax-keyword">task</span> <span class="text-syntax-function">all</span>: [frontend, backend, docs]
 
-<span class="text-syntax-comment"># Watch mode with custom patterns</span>
 <span class="text-syntax-keyword">task</span> <span class="text-syntax-function">dev</span>:
     <span class="text-syntax-keyword">@watch</span> src/**/*.ts tests/**/*.ts
-    npm run dev
-
-<span class="text-syntax-comment"># Conditional logic</span>
-<span class="text-syntax-keyword">task</span> <span class="text-syntax-function">deploy</span>:
-    <span class="text-syntax-keyword">@if</span> <span class="text-syntax-function">env</span>(CI)
-        ./deploy-ci.sh
-    <span class="text-syntax-keyword">@elif</span> <span class="text-syntax-function">eq</span>($ENV, <span class="text-syntax-string">"prod"</span>)
-        <span class="text-syntax-keyword">@confirm</span> <span class="text-syntax-string">"Deploy to production?"</span>
-        ./deploy-prod.sh
+    <span class="text-syntax-keyword">@if</span> <span class="text-syntax-function">is_watching</span>()
+        esbuild src/index.ts --bundle --outfile=dist/app.js
     <span class="text-syntax-keyword">@else</span>
-        ./deploy-staging.sh
-    <span class="text-syntax-keyword">@end</span>`;
+        npm run lint &amp;&amp; npm run build
+    <span class="text-syntax-keyword">@end</span>`,
+        outputTitle: "jake -j4 all",
+        output: `<span class="text-text-muted">$</span> jake -j4 all
+<span class="text-jake-strong">→</span> frontend <span class="text-text-muted">│</span> <span class="text-jake-strong">→</span> backend <span class="text-text-muted">│</span> <span class="text-jake-strong">→</span> docs
+<span class="text-emerald-400">✓</span> docs      <span class="text-text-muted">1.20s</span>
+<span class="text-emerald-400">✓</span> frontend  <span class="text-text-muted">2.81s</span>
+<span class="text-emerald-400">✓</span> backend   <span class="text-text-muted">3.10s</span>
+<span class="text-emerald-400">✓</span> all       <span class="text-text-muted">3.10s total</span>
 
-const executionOutput = `<span class="text-text-muted">$</span> jake -j4 all  <span class="text-syntax-comment"># 4 parallel jobs</span>
-<span class="text-jake">→</span> frontend <span class="text-text-muted">│</span> <span class="text-jake">→</span> backend <span class="text-text-muted">│</span> <span class="text-jake">→</span> docs
-<span class="text-green-500">✓</span> docs <span class="text-text-muted">(1.2s)</span>
-<span class="text-green-500">✓</span> frontend <span class="text-text-muted">(2.8s)</span>
-<span class="text-green-500">✓</span> backend <span class="text-text-muted">(3.1s)</span>
-<span class="text-green-500">✓</span> all <span class="text-text-muted">(3.1s total)</span>
+<span class="text-text-muted">$</span> jake -w dev
+<span class="text-sky-400">[watch]</span> Watching 47 file(s) for changes...
+<span class="text-amber-400">[watch]</span> Changed: src/index.ts
+<span class="text-emerald-400">✓</span> dev       <span class="text-text-muted">0.19s</span>`,
+    },
+    {
+        id: "dx",
+        index: "03",
+        tabLabel: "Developer Experience",
+        eyebrow: "Crafted Tooling",
+        title: "Self-documenting, formatted, and forgiving",
+        description:
+            "Inspect any recipe with -s, auto-format Jakefiles with --fmt, catch typos via Levenshtein suggestions, and filter recipes by group, glob, or type with JSON output for scripts.",
+        bullets: [
+            "Typo suggestions for recipes and CLI flags",
+            "Built-in AST formatter (jake --fmt --check)",
+            "Tab completions for bash, zsh, and fish via jake --install",
+        ],
+        href: "/docs/quick-start",
+        linkLabel: "Read Quick Start",
+        codeTitle: "Jakefile",
+        code: `<span class="text-syntax-keyword">@group</span> build
+<span class="text-syntax-keyword">@alias</span> b compile
+<span class="text-syntax-keyword">@desc</span> <span class="text-syntax-string">"Build the application"</span>
+<span class="text-syntax-keyword">task</span> <span class="text-syntax-function">build</span> <span class="text-syntax-variable">mode</span>=<span class="text-syntax-string">"release"</span>:
+    cargo build --profile <span class="text-syntax-variable">{{mode}}</span>
 
-<span class="text-text-muted">$</span> jake -w dev  <span class="text-syntax-comment"># Watch mode</span>
-<span class="text-blue-400">👀</span> Watching src/**/*.ts, tests/**/*.ts
-<span class="text-green-500">✓</span> dev <span class="text-text-muted">(0.8s)</span>
+<span class="text-syntax-comment"># Private helper (hidden from jake -l)</span>
+<span class="text-syntax-keyword">@quiet</span>
+<span class="text-syntax-keyword">task</span> <span class="text-syntax-function">_check-toolchain</span>:
+    rustc --version`,
+        outputTitle: "jake -s build",
+        output: `<span class="text-text-muted">$</span> jake buidl
+<span class="text-red-400">error:</span> Recipe 'buidl' not found
+<span class="text-text-secondary">Did you mean:</span> <span class="text-jake">build</span>?
 
-<span class="text-yellow-500">Changed:</span> src/index.ts
-<span class="text-jake">→</span> dev <span class="text-text-muted">(rebuilding...)</span>
-<span class="text-green-500">✓</span> dev <span class="text-text-muted">(0.3s)</span>`;
+<span class="text-text-muted">$</span> jake -s build
+<span class="text-jake">Recipe:</span>  build
+<span class="text-text-secondary">Type:</span>    task
+<span class="text-text-secondary">Group:</span>   build
+<span class="text-text-secondary">Aliases:</span> b, compile
+<span class="text-text-secondary">Params:</span>  mode=<span class="text-syntax-string">"release"</span>
+<span class="text-text-secondary">Command:</span> cargo build --profile {{mode}}`,
+    },
+    {
+        id: "scale",
+        index: "04",
+        tabLabel: "Scale & Safety",
+        eyebrow: "Monorepo Ready",
+        title: "From one script to a whole workspace",
+        description:
+            "Compose sub-projects with namespaced and @rooted imports, validate required tools and secrets before any command runs, and migrate gradually alongside existing Makefiles or Justfiles.",
+        bullets: [
+            "@import ... as ns rooted keeps sub-project paths self-contained",
+            "@needs and @require fail fast before mutating state",
+            "Guaranteed @post cleanup and targeted @on_error hooks",
+        ],
+        href: "/features/imports",
+        linkLabel: "Explore Imports & Modules",
+        codeTitle: "Jakefile",
+        code: `<span class="text-syntax-keyword">@import</span> <span class="text-syntax-string">"services/api/Jakefile"</span> <span class="text-syntax-keyword">as</span> api <span class="text-syntax-keyword">rooted</span>
+<span class="text-syntax-keyword">@import</span> <span class="text-syntax-string">"jake/docker.jake"</span> <span class="text-syntax-keyword">as</span> docker
 
-const scaleExample = `<span class="text-syntax-comment"># Import with namespacing</span>
-<span class="text-syntax-keyword">@import</span> <span class="text-syntax-string">"scripts/docker.jake"</span> <span class="text-syntax-keyword">as</span> docker
-<span class="text-syntax-keyword">@import</span> <span class="text-syntax-string">"scripts/k8s.jake"</span> <span class="text-syntax-keyword">as</span> k8s
-
-<span class="text-syntax-comment"># Environment configuration</span>
 <span class="text-syntax-keyword">@dotenv</span>
-<span class="text-syntax-keyword">@dotenv</span> <span class="text-syntax-string">".env.local"</span>
 <span class="text-syntax-keyword">@export</span> NODE_ENV=production
 
-<span class="text-syntax-comment"># Validation before running</span>
-<span class="text-syntax-keyword">@needs</span> docker kubectl helm
-<span class="text-syntax-keyword">@require</span> AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY
+<span class="text-syntax-keyword">@needs</span> docker kubectl
+<span class="text-syntax-keyword">@require</span> KUBECONFIG
+<span class="text-syntax-keyword">@on_error</span> ./scripts/rollback.sh
+<span class="text-syntax-keyword">task</span> <span class="text-syntax-function">ship</span>: [api.build, docker.push]
+    kubectl rollout status deploy/api`,
+        outputTitle: "jake ship",
+        output: `<span class="text-text-muted">$</span> jake ship
+<span class="text-red-400">error:</span> Required command not found: <span class="text-jake">kubectl</span>
 
-<span class="text-syntax-comment"># Platform-specific tasks</span>
-<span class="text-syntax-keyword">@platform</span> macos
-<span class="text-syntax-keyword">task</span> <span class="text-syntax-function">install-deps</span>:
-    brew install protobuf`;
+<span class="text-text-muted">$</span> jake --external make
+<span class="text-text-secondary">Makefile (Makefile):</span>
+  make.legacy-build
+  make.clean
 
-const scaleOutput = `<span class="text-text-muted">$</span> jake docker.build k8s.deploy
-<span class="text-jake">→</span> docker.build
-<span class="text-green-500">✓</span> docker.build <span class="text-text-muted">(12.4s)</span>
-<span class="text-jake">→</span> k8s.deploy
-<span class="text-green-500">✓</span> k8s.deploy <span class="text-text-muted">(3.2s)</span>
+<span class="text-text-muted">$</span> jake api.build
+<span class="text-jake-strong">→</span> api.build  <span class="text-text-muted">(in services/api/)</span>
+<span class="text-emerald-400">✓</span> api.build  <span class="text-text-muted">1.42s</span>`,
+    },
+];
 
-<span class="text-text-muted">$</span> jake deploy  <span class="text-syntax-comment"># Missing requirement</span>
-<span class="text-red-500">error:</span> Required command not found: <span class="text-jake">helm</span>
-<span class="text-text-secondary">hint:</span> Install with: brew install helm
+const stats = [
+    { value: "< 2 ms", label: "Cold startup", detail: "Compiled Zig binary" },
+    { value: "SHA-256", label: "Incremental cache", detail: "Content-hashed file targets" },
+    { value: "0 deps", label: "Self-contained", detail: "Single static executable" },
+    { value: "Make + Just", label: "Native interop", detail: "Run legacy targets via --external" },
+];
 
-<span class="text-text-muted">$</span> jake deploy  <span class="text-syntax-comment"># Missing env var</span>
-<span class="text-red-500">error:</span> Required environment variable not set:
-       <span class="text-jake">AWS_ACCESS_KEY_ID</span>`;
+const extraCapabilities = [
+    {
+        icon: GitBranch,
+        title: "Boolean Conditionals",
+        desc: "@if / @elif / @else with !, &&, ||, parentheses, env(), exists(), and eq().",
+    },
+    {
+        icon: ShieldCheck,
+        title: ".env & Preconditions",
+        desc: "Layered @dotenv files, @export, @needs tool checks, and scoped @require validation.",
+    },
+    {
+        icon: Sparkles,
+        title: "Formatter & Completions",
+        desc: "AST-based jake --fmt --check plus dynamic bash, zsh, and fish completions.",
+    },
+    {
+        icon: Layers,
+        title: "Make & Just Interop",
+        desc: "Discover and run make.* and just.* targets alongside Jake during migration.",
+    },
+];
 ---
 
-<BaseLayout title="Jake - Modern Command Running">
-  <!-- Hero Section -->
-  <section class="relative min-h-screen flex items-center justify-center pt-16 bg-grid bg-radial overflow-hidden">
-    <div class="w-full max-w-6xl mx-auto px-6 py-24 grid lg:grid-cols-2 gap-16 items-center">
-      <!-- Left: Text -->
-      <div class="space-y-8">
-        <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full border border-border bg-bg-secondary text-sm text-text-secondary">
-          <span class="w-2 h-2 rounded-full bg-jake animate-pulse"></span>
-          Written in Zig. Blazing fast.
-        </div>
+<BaseLayout title="Jake — Modern Command Running">
+    <!-- Hero -->
+    <section class="hero-backdrop pt-28 pb-16 sm:pt-36 sm:pb-24">
+        <div class="max-w-6xl mx-auto px-5 sm:px-6">
+            <div class="grid lg:grid-cols-12 gap-12 lg:gap-10 items-center">
+                <!-- Left Column -->
+                <div class="lg:col-span-5 space-y-7">
+                    <a
+                        href="https://github.com/HelgeSverre/jake/releases"
+                        class="group inline-flex items-center gap-2 px-3 py-1.5 rounded-full border border-border-light bg-white/[0.03] hover:border-jake/40 transition-colors text-xs font-mono text-text-secondary max-w-full"
+                    >
+                        <span class="shrink-0 whitespace-nowrap px-1.5 py-0.5 rounded bg-jake/15 text-jake font-semibold">v0.10</span>
+                        <span class="truncate">Written in Zig · Zero dependencies</span>
+                        <ArrowRight size={12} class="shrink-0 text-text-muted group-hover:text-jake transition-colors" />
+                    </a>
 
-        <h1 class="text-5xl lg:text-6xl font-bold leading-none">
-          Modern<br/>
-          <span class="text-gradient">command running</span>
-        </h1>
+                    <h1 class="display-hero font-bold text-text-primary">
+                        Modern<br />
+                        <span class="text-gradient">command running.</span>
+                    </h1>
 
-        <p class="text-xl text-text-secondary max-w-lg leading-relaxed">
-          The best of <span class="text-text-primary font-medium">Make</span> and <span class="text-text-primary font-medium">Just</span>, combined.
-          File dependencies, clean syntax, parallel execution, and watch mode.
-        </p>
+                    <p class="text-lg text-text-secondary leading-relaxed max-w-lg">
+                        The best of <span class="text-text-primary font-medium">Make</span> and{" "}
+                        <span class="text-text-primary font-medium">Just</span>, compiled into one fast binary.
+                        SHA-256 file targets, clean syntax, parallel execution, hooks, watch mode, and a built-in Web UI.
+                    </p>
 
-        <div class="flex flex-wrap gap-4">
-          <a href="/docs/introduction" class="inline-flex items-center gap-2 bg-jake hover:bg-jake-dark text-white px-6 py-3 rounded-lg font-medium transition-all hover:scale-105 glow-sm">
-            Get Started
-            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 7l5 5m0 0l-5 5m5-5H6" />
-            </svg>
-          </a>
-          <a href="https://github.com/HelgeSverre/jake" class="inline-flex items-center gap-2 border border-border hover:border-border-light px-6 py-3 rounded-lg font-medium transition-colors bg-bg-secondary">
-            <svg class="w-5 h-5" fill="currentColor" viewBox="0 0 24 24">
-              <path fill-rule="evenodd" d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.531 1.032 1.531 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0112 6.844c.85.004 1.705.115 2.504.337 1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0022 12.017C22 6.484 17.522 2 12 2z" clip-rule="evenodd" />
-            </svg>
-            View on GitHub
-          </a>
-        </div>
+                    <div class="flex flex-wrap items-center gap-3">
+                        <a
+                            href="/docs/introduction"
+                            class="inline-flex items-center gap-2 bg-jake hover:bg-jake-dark text-white px-5 py-3 rounded-lg text-sm font-semibold transition-colors glow"
+                        >
+                            Get Started
+                            <ArrowRight size={16} />
+                        </a>
+                        <a
+                            href="/features"
+                            class="inline-flex items-center gap-2 border border-border-light bg-bg-secondary hover:bg-bg-tertiary text-text-primary px-5 py-3 rounded-lg text-sm font-medium transition-colors"
+                        >
+                            Explore Features
+                        </a>
+                    </div>
 
-        <!-- Install command -->
-        <div class="pt-4">
-          <div class="bg-bg-code border border-border rounded-lg p-4 font-mono text-sm flex items-center justify-between gap-3 group">
-            <code class="min-w-0">
-              <span class="text-text-muted">$</span>
-              <span class="text-text-secondary"> curl -fsSL</span>
-              <span class="text-jake"> jakefile.dev/install.sh</span>
-              <span class="text-text-secondary"> | sh</span>
-            </code>
-            <button class="shrink-0 text-text-muted hover:text-text-primary transition-colors opacity-0 group-hover:opacity-100" title="Copy">
-              <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" />
-              </svg>
-            </button>
-          </div>
-        </div>
-      </div>
+                    <div class="pt-1">
+                        <InstallBar idPrefix="hero-install" />
+                    </div>
+                </div>
 
-      <!-- Right: Code Example -->
-      <div class="relative">
-        <div class="absolute -inset-4 bg-jake/5 rounded-3xl blur-3xl"></div>
-        <div class="relative bg-bg-code border border-border rounded-xl overflow-hidden glow">
-          <!-- Window chrome -->
-          <div class="flex items-center gap-2 px-4 py-3 border-b border-border bg-bg-secondary">
-            <div class="flex gap-1.5">
-              <div class="w-3 h-3 rounded-full bg-red-500/80"></div>
-              <div class="w-3 h-3 rounded-full bg-yellow-500/80"></div>
-              <div class="w-3 h-3 rounded-full bg-green-500/80"></div>
+                <!-- Right Column: Interactive Hero Code / Terminal Switcher -->
+                <div class="lg:col-span-7">
+                    <div
+                        class="surface-code-accent top-hairline rounded-2xl overflow-hidden"
+                        data-hero-preview
+                    >
+                        <div class="flex items-center justify-between gap-3 px-3.5 py-2.5 border-b border-border bg-white/[0.025]">
+                            <div class="flex items-center gap-1" role="tablist" aria-label="Hero preview">
+                                <button
+                                    type="button"
+                                    role="tab"
+                                    aria-selected="true"
+                                    aria-controls="hero-panel-file"
+                                    data-hero-tab="file"
+                                    class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-mono font-medium bg-white/[0.09] text-text-primary shadow-[inset_0_1px_0_rgba(255,255,255,0.08)] transition-colors cursor-pointer"
+                                >
+                                    <FileCode size={13} class="text-jake" />
+                                    Jakefile
+                                </button>
+                                <button
+                                    type="button"
+                                    role="tab"
+                                    aria-selected="false"
+                                    aria-controls="hero-panel-term"
+                                    data-hero-tab="term"
+                                    class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-mono font-medium text-text-muted hover:text-text-secondary hover:bg-white/[0.04] transition-colors cursor-pointer"
+                                >
+                                    <Terminal size={13} />
+                                    jake -j4 deploy
+                                </button>
+                            </div>
+                            <span class="hidden sm:inline font-mono text-[11px] text-text-muted pr-1">
+                                SHA-256 · Parallel · Hooks
+                            </span>
+                        </div>
+
+                        <div id="hero-panel-file" role="tabpanel" data-hero-panel="file">
+                            <pre class="p-5 sm:p-6 text-[13px] leading-[1.68] overflow-x-auto"><code set:html={heroJakefile} /></pre>
+                        </div>
+
+                        <div id="hero-panel-term" role="tabpanel" data-hero-panel="term" hidden>
+                            <pre class="p-5 sm:p-6 text-[13px] leading-[1.68] overflow-x-auto"><code set:html={heroTerminal} /></pre>
+                        </div>
+
+                        <div class="px-4 py-2.5 border-t border-border bg-white/[0.015] flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-text-muted">
+                            <div class="flex items-center gap-3">
+                                <span class="inline-flex items-center gap-1.5 text-emerald-400">
+                                    <Check size={12} />
+                                    Valid Jakefile
+                                </span>
+                                <span>4 recipes</span>
+                                <span class="hidden sm:inline">· 1 file target</span>
+                            </div>
+                            <a href="/docs/syntax" class="text-text-secondary hover:text-jake-light transition-colors">
+                                Syntax reference →
+                            </a>
+                        </div>
+                    </div>
+                </div>
             </div>
-            <span class="text-xs text-text-muted font-mono ml-2">Jakefile</span>
-          </div>
-          <!-- Code -->
-          <pre class="p-6 text-sm leading-relaxed overflow-x-auto"><code set:html={heroCode}></code></pre>
         </div>
-      </div>
-    </div>
+    </section>
 
-    <!-- Scroll indicator -->
-    <div class="absolute bottom-8 left-1/2 -translate-x-1/2 animate-bounce">
-      <svg class="w-6 h-6 text-text-muted" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 14l-7 7m0 0l-7-7m7 7V3" />
-      </svg>
-    </div>
-  </section>
-
-  <!-- Comparison Section -->
-  <section class="py-32 border-t border-border">
-    <div class="max-w-6xl mx-auto px-6">
-      <div class="text-center mb-16">
-        <h2 class="text-4xl font-bold mb-4">
-          Same task. <span class="text-gradient">Different syntax.</span>
-        </h2>
-        <p class="text-xl text-text-secondary max-w-2xl mx-auto">
-          See how Jake compares to Make and Just for a common build task.
-        </p>
-      </div>
-
-      <div class="grid lg:grid-cols-3 gap-6">
-        <!-- Makefile -->
-        <div class="bg-bg-card border border-border rounded-xl overflow-hidden hover-lift">
-          <div class="px-4 py-3 border-b border-border flex items-center justify-between">
-            <span class="font-mono text-sm text-text-secondary">Makefile</span>
-            <span class="text-xs px-2 py-1 rounded bg-text-muted/10 text-text-muted">Make</span>
-          </div>
-          <pre class="p-4 text-sm leading-relaxed overflow-x-auto text-text-secondary"><code set:html={makeCode}></code></pre>
+    <!-- Engineering Proof Strip -->
+    <section class="border-y border-border bg-bg-secondary/60">
+        <div class="max-w-6xl mx-auto px-5 sm:px-6">
+            <dl class="grid grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-white/[0.07]">
+                {stats.map((stat) => (
+                    <div class="py-7 sm:px-6 first:sm:pl-0 last:sm:pr-0">
+                        <dt class="eyebrow text-text-muted">{stat.label}</dt>
+                        <dd class="mt-2 text-2xl sm:text-3xl font-bold text-text-primary font-mono tabular-nums tracking-tight">
+                            {stat.value}
+                        </dd>
+                        <p class="mt-1 text-xs text-text-muted">{stat.detail}</p>
+                    </div>
+                ))}
+            </dl>
         </div>
+    </section>
 
-        <!-- justfile -->
-        <div class="bg-bg-card border border-border rounded-xl overflow-hidden hover-lift">
-          <div class="px-4 py-3 border-b border-border flex items-center justify-between">
-            <span class="font-mono text-sm text-text-secondary">justfile</span>
-            <span class="text-xs px-2 py-1 rounded bg-text-muted/10 text-text-muted">Just</span>
-          </div>
-          <pre class="p-4 text-sm leading-relaxed overflow-x-auto text-text-secondary"><code set:html={justCode}></code></pre>
-        </div>
-
-        <!-- Jakefile -->
-        <div class="bg-bg-card border border-jake/30 rounded-xl overflow-hidden hover-lift glow-sm relative">
-          <div class="absolute top-0 left-0 right-0 h-px bg-gradient-to-r from-transparent via-jake to-transparent"></div>
-          <div class="px-4 py-3 border-b border-border flex items-center justify-between">
-            <span class="font-mono text-sm text-jake">Jakefile</span>
-            <span class="text-xs px-2 py-1 rounded bg-jake/10 text-jake font-medium">Jake</span>
-          </div>
-          <pre class="p-4 text-sm leading-relaxed overflow-x-auto"><code set:html={jakeCode}></code></pre>
-        </div>
-      </div>
-    </div>
-  </section>
-
-  <!-- Features Section -->
-  <section class="py-32 border-t border-border bg-bg-secondary">
-    <div class="max-w-6xl mx-auto px-6">
-      <div class="text-center mb-16">
-        <h2 class="text-4xl font-bold mb-4">
-          Everything you need to <span class="text-gradient">build faster</span>
-        </h2>
-        <p class="text-xl text-text-secondary max-w-2xl mx-auto">
-          Jake combines the best features from Make and Just, plus unique capabilities you won't find anywhere else.
-        </p>
-      </div>
-
-      <div class="grid md:grid-cols-2 lg:grid-cols-4 gap-6">
-        {features.map((feature) => (
-          <div class="bg-bg-card border border-border rounded-xl p-6 hover-lift group">
-            <div class="mb-4 text-jake">
-              <feature.icon size={28} strokeWidth={1.5} />
+    <!-- Bento Feature Architecture -->
+    <section class="py-24 sm:py-28">
+        <div class="max-w-6xl mx-auto px-5 sm:px-6">
+            <div class="flex flex-col md:flex-row md:items-end justify-between gap-6 mb-14">
+                <div class="max-w-2xl space-y-3">
+                    <div class="eyebrow text-jake">Core Capabilities</div>
+                    <h2 class="display-section font-bold text-text-primary">
+                        Built for the whole build lifecycle.
+                    </h2>
+                </div>
+                <a
+                    href="/features"
+                    class="inline-flex items-center gap-2 text-sm font-medium text-text-secondary hover:text-jake-light transition-colors shrink-0"
+                >
+                    Compare all features
+                    <ArrowRight size={15} />
+                </a>
             </div>
-            <h3 class="font-semibold text-lg mb-2 group-hover:text-jake transition-colors">{feature.title}</h3>
-            <p class="text-text-secondary text-sm leading-relaxed">{feature.description}</p>
-          </div>
-        ))}
-      </div>
-    </div>
-  </section>
 
-  <!-- Deep Dive: Incremental Builds -->
-  <section class="py-32 border-t border-border">
-    <div class="max-w-6xl mx-auto px-6">
-      <div class="grid lg:grid-cols-2 gap-16 items-center">
-        <!-- Left: Content -->
-        <div class="space-y-8">
-          <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full border border-jake/30 bg-jake/5 text-sm text-jake">
-            <Clock size={14} />
-            The Make Advantage
-          </div>
-          <h2 class="text-4xl font-bold">
-            Build <span class="text-gradient">smarter</span>, not harder
-          </h2>
-          <p class="text-xl text-text-secondary leading-relaxed">
-            File targets track modification times and only rebuild what changed. Chain them together for multi-stage builds that skip unnecessary work.
-          </p>
-          <ul class="space-y-4">
-            <li class="flex items-start gap-3">
-              <CheckCircle class="w-5 h-5 text-green-500 mt-0.5 flex-shrink-0" />
-              <span class="text-text-secondary"><span class="text-text-primary font-medium">Glob patterns</span> — Match files with <code class="text-jake text-sm">src/**/*.ts</code></span>
-            </li>
-            <li class="flex items-start gap-3">
-              <CheckCircle class="w-5 h-5 text-green-500 mt-0.5 flex-shrink-0" />
-              <span class="text-text-secondary"><span class="text-text-primary font-medium">Dependency chains</span> — File targets can depend on other file targets</span>
-            </li>
-            <li class="flex items-start gap-3">
-              <CheckCircle class="w-5 h-5 text-green-500 mt-0.5 flex-shrink-0" />
-              <span class="text-text-secondary"><span class="text-text-primary font-medium">Automatic skip</span> — "Up to date" when nothing changed</span>
-            </li>
-          </ul>
-        </div>
-        <!-- Right: Code -->
-        <div class="space-y-6">
-          <div class="bg-bg-code border border-border rounded-xl overflow-hidden">
-            <div class="flex items-center gap-2 px-4 py-3 border-b border-border bg-bg-secondary">
-              <FileCode size={16} class="text-text-muted" />
-              <span class="text-xs text-text-muted font-mono">Jakefile</span>
+            <!-- 6-column Bento Grid -->
+            <div class="grid lg:grid-cols-6 gap-5">
+                <!-- Card 1: File Targets (3 cols) -->
+                <a
+                    href="/features/file-targets"
+                    class="lg:col-span-3 group surface-card card-interactive rounded-2xl p-6 sm:p-7 flex flex-col justify-between gap-6"
+                >
+                    <div class="space-y-3">
+                        <div class="flex items-center justify-between">
+                            <span class="w-9 h-9 rounded-lg border border-jake/30 bg-jake/10 flex items-center justify-center text-jake">
+                                <Package size={18} strokeWidth={1.75} />
+                            </span>
+                            <span class="eyebrow text-text-muted group-hover:text-jake-light transition-colors inline-flex items-center gap-1">
+                                File Targets <ArrowRight size={12} />
+                            </span>
+                        </div>
+                        <h3 class="text-xl font-semibold text-text-primary">SHA-256 Incremental Builds</h3>
+                        <p class="text-sm text-text-secondary leading-relaxed">
+                            Track input globs like <code class="text-jake-light text-xs">src/**/*.ts</code> with content hashes. Skip unchanged stages even when timestamps shift.
+                        </p>
+                    </div>
+
+                    <div class="rounded-xl border border-border bg-bg-code p-3.5 font-mono text-xs space-y-2">
+                        <div class="flex items-center justify-between gap-2">
+                            <span class="text-text-secondary truncate"><span class="text-text-muted mr-2">⊘</span>dist/bundle.js</span>
+                            <span class="text-[11px] px-2 py-0.5 rounded bg-white/[0.04] text-text-muted shrink-0">up to date</span>
+                        </div>
+                        <div class="flex items-center justify-between gap-2">
+                            <span class="text-text-secondary truncate"><span class="text-text-muted mr-2">⊘</span>dist/app.min.js</span>
+                            <span class="text-[11px] px-2 py-0.5 rounded bg-white/[0.04] text-text-muted shrink-0">sha256:9f4a</span>
+                        </div>
+                        <div class="flex items-center justify-between gap-2 pt-1 border-t border-border">
+                            <span class="text-text-primary truncate"><span class="text-emerald-400 mr-2">✓</span>build</span>
+                            <span class="text-emerald-400 tabular-nums shrink-0">0.01s</span>
+                        </div>
+                    </div>
+                </a>
+
+                <!-- Card 2: Parallel Execution (3 cols) -->
+                <a
+                    href="/features/parallel-execution"
+                    class="lg:col-span-3 group surface-card card-interactive rounded-2xl p-6 sm:p-7 flex flex-col justify-between gap-6"
+                >
+                    <div class="space-y-3">
+                        <div class="flex items-center justify-between">
+                            <span class="w-9 h-9 rounded-lg border border-jake/30 bg-jake/10 flex items-center justify-center text-jake">
+                                <Zap size={18} strokeWidth={1.75} />
+                            </span>
+                            <span class="eyebrow text-text-muted group-hover:text-jake-light transition-colors inline-flex items-center gap-1">
+                                Parallel -j <ArrowRight size={12} />
+                            </span>
+                        </div>
+                        <h3 class="text-xl font-semibold text-text-primary">Graph-Scheduled Parallelism</h3>
+                        <p class="text-sm text-text-secondary leading-relaxed">
+                            Add <code class="text-jake-light text-xs">-j</code> to run independent dependencies concurrently across CPU cores while preserving dependency order.
+                        </p>
+                    </div>
+
+                    <div class="rounded-xl border border-border bg-bg-code p-3.5 space-y-2.5 font-mono text-xs" aria-label="Parallel execution speed comparison: 3.1s parallel vs 7.1s sequential">
+                        <div class="grid grid-cols-[72px_1fr_36px] items-center gap-3">
+                            <span class="text-text-secondary">frontend</span>
+                            <div class="h-2 rounded-full bg-white/[0.05] overflow-hidden">
+                                <div class="h-full w-[88%] rounded-full bg-jake"></div>
+                            </div>
+                            <span class="text-text-muted tabular-nums text-right">2.8s</span>
+                        </div>
+                        <div class="grid grid-cols-[72px_1fr_36px] items-center gap-3">
+                            <span class="text-text-secondary">backend</span>
+                            <div class="h-2 rounded-full bg-white/[0.05] overflow-hidden">
+                                <div class="h-full w-full rounded-full bg-jake"></div>
+                            </div>
+                            <span class="text-text-muted tabular-nums text-right">3.1s</span>
+                        </div>
+                        <div class="grid grid-cols-[72px_1fr_36px] items-center gap-3">
+                            <span class="text-text-secondary">docs</span>
+                            <div class="h-2 rounded-full bg-white/[0.05] overflow-hidden">
+                                <div class="h-full w-[38%] rounded-full bg-emerald-500/80"></div>
+                            </div>
+                            <span class="text-text-muted tabular-nums text-right">1.2s</span>
+                        </div>
+                        <div class="flex items-center justify-between pt-1 border-t border-border text-[11px]">
+                            <span class="text-text-muted">Sequential: 7.1s</span>
+                            <span class="text-jake-light font-semibold">jake -j4: 3.1s</span>
+                        </div>
+                    </div>
+                </a>
+
+                <!-- Card 3: Hooks (2 cols) -->
+                <a
+                    href="/features/hooks"
+                    class="lg:col-span-2 group surface-card card-interactive rounded-2xl p-6 flex flex-col justify-between gap-5"
+                >
+                    <div class="space-y-3">
+                        <div class="flex items-center justify-between">
+                            <span class="w-9 h-9 rounded-lg border border-jake/30 bg-jake/10 flex items-center justify-center text-jake">
+                                <Anchor size={17} strokeWidth={1.75} />
+                            </span>
+                            <ArrowRight size={14} class="text-text-muted group-hover:text-jake-light transition-colors" />
+                        </div>
+                        <h3 class="text-lg font-semibold text-text-primary">Guaranteed Hooks</h3>
+                        <p class="text-sm text-text-secondary leading-relaxed">
+                            <code class="text-jake-light text-xs">@pre</code>, <code class="text-jake-light text-xs">@post</code>, and targeted <code class="text-jake-light text-xs">@on_error</code> hooks. Post-hooks always run—even when tasks fail.
+                        </p>
+                    </div>
+                    <div class="flex flex-wrap gap-1.5 font-mono text-[11px]">
+                        <span class="px-2 py-1 rounded border border-sky-500/25 bg-sky-500/10 text-sky-300">@pre</span>
+                        <span class="px-2 py-1 rounded border border-border bg-white/[0.04] text-text-primary">task</span>
+                        <span class="px-2 py-1 rounded border border-emerald-500/25 bg-emerald-500/10 text-emerald-300">@post</span>
+                        <span class="px-2 py-1 rounded border border-jake/30 bg-jake/10 text-jake-light">@on_error</span>
+                    </div>
+                </a>
+
+                <!-- Card 4: Imports & @rooted (2 cols) -->
+                <a
+                    href="/features/imports"
+                    class="lg:col-span-2 group surface-card card-interactive rounded-2xl p-6 flex flex-col justify-between gap-5"
+                >
+                    <div class="space-y-3">
+                        <div class="flex items-center justify-between">
+                            <span class="w-9 h-9 rounded-lg border border-jake/30 bg-jake/10 flex items-center justify-center text-jake">
+                                <FolderInput size={17} strokeWidth={1.75} />
+                            </span>
+                            <ArrowRight size={14} class="text-text-muted group-hover:text-jake-light transition-colors" />
+                        </div>
+                        <h3 class="text-lg font-semibold text-text-primary">Imports &amp; @rooted</h3>
+                        <p class="text-sm text-text-secondary leading-relaxed">
+                            Split large workspaces into namespaced modules. Mark sub-project Jakefiles <code class="text-jake-light text-xs">@rooted</code> so paths stay local.
+                        </p>
+                    </div>
+                    <div class="rounded-lg border border-border bg-bg-code px-3 py-2 font-mono text-[11px] text-text-secondary truncate">
+                        <span class="text-syntax-keyword">@import</span> <span class="text-syntax-string">"api/Jakefile"</span> <span class="text-syntax-keyword">as</span> api <span class="text-syntax-keyword">rooted</span>
+                    </div>
+                </a>
+
+                <!-- Card 5: Watch Mode (2 cols) -->
+                <a
+                    href="/features/watch-mode"
+                    class="lg:col-span-2 group surface-card card-interactive rounded-2xl p-6 flex flex-col justify-between gap-5"
+                >
+                    <div class="space-y-3">
+                        <div class="flex items-center justify-between">
+                            <span class="w-9 h-9 rounded-lg border border-jake/30 bg-jake/10 flex items-center justify-center text-jake">
+                                <RefreshCw size={17} strokeWidth={1.75} />
+                            </span>
+                            <ArrowRight size={14} class="text-text-muted group-hover:text-jake-light transition-colors" />
+                        </div>
+                        <h3 class="text-lg font-semibold text-text-primary">Built-in Watch Mode</h3>
+                        <p class="text-sm text-text-secondary leading-relaxed">
+                            Re-run tasks on save with debouncing, auto-reload edited Jakefiles, and branch dev steps with <code class="text-jake-light text-xs">is_watching()</code>.
+                        </p>
+                    </div>
+                    <div class="rounded-lg border border-border bg-bg-code px-3 py-2 font-mono text-[11px] text-text-secondary flex items-center justify-between">
+                        <span><span class="text-text-muted">$</span> jake -w build</span>
+                        <span class="text-emerald-400">auto-reload</span>
+                    </div>
+                </a>
+
+                <!-- Card 6: Web UI (6 cols full-width spotlight) -->
+                <a
+                    href="/features/web-ui"
+                    class="lg:col-span-6 group surface-card card-interactive rounded-2xl p-6 sm:p-8 grid lg:grid-cols-12 gap-8 items-center"
+                >
+                    <div class="lg:col-span-5 space-y-4">
+                        <div class="inline-flex items-center gap-2 px-2.5 py-1 rounded-md border border-jake/30 bg-jake/10 eyebrow text-jake-light">
+                            <Monitor size={13} />
+                            Built-in Dashboard
+                        </div>
+                        <h3 class="text-2xl font-semibold text-text-primary">
+                            Local Web UI with live output streaming
+                        </h3>
+                        <p class="text-sm text-text-secondary leading-relaxed">
+                            Launch <code class="text-jake-light text-xs">jake --web</code> to browse recipes, pass parameters, approve <code class="text-jake-light text-xs">@confirm</code> prompts, and watch WebSocket logs—hardened to loopback <code class="text-text-primary text-xs">127.0.0.1</code> only.
+                        </p>
+                        <div class="inline-flex items-center gap-2 text-sm font-medium text-jake-light group-hover:gap-3 transition-all">
+                            Try the interactive demo
+                            <ArrowRight size={15} />
+                        </div>
+                    </div>
+
+                    <div class="lg:col-span-7">
+                        <div class="rounded-xl border border-border-light bg-bg-code overflow-hidden shadow-xl">
+                            <div class="px-3.5 py-2 border-b border-border bg-white/[0.025] flex items-center justify-between font-mono text-[11px] text-text-muted">
+                                <span>127.0.0.1:8420</span>
+                                <span class="text-emerald-400">● WebSocket connected</span>
+                            </div>
+                            <div class="grid sm:grid-cols-12 divide-y sm:divide-y-0 sm:divide-x divide-white/[0.07] font-mono text-xs">
+                                <div class="sm:col-span-4 p-3.5 space-y-1.5 bg-white/[0.01]">
+                                    <div class="text-[10px] uppercase tracking-wider text-text-muted mb-2">Recipes</div>
+                                    <div class="px-2 py-1 rounded text-text-secondary">build</div>
+                                    <div class="px-2 py-1 rounded text-text-secondary">test</div>
+                                    <div class="px-2 py-1 rounded bg-jake/15 text-jake-light font-medium flex items-center justify-between">
+                                        <span>deploy</span>
+                                        <span class="text-[10px]">↵</span>
+                                    </div>
+                                    <div class="px-2 py-1 rounded text-text-muted">clean</div>
+                                </div>
+                                <div class="sm:col-span-8 p-3.5 space-y-2">
+                                    <div class="flex items-center justify-between pb-2 border-b border-border">
+                                        <span class="text-text-primary font-medium">deploy <span class="text-text-muted font-normal">env=staging</span></span>
+                                        <span class="px-2 py-0.5 rounded bg-jake text-white text-[10px] font-sans font-medium">Running</span>
+                                    </div>
+                                    <div class="space-y-1 text-[11px] leading-relaxed">
+                                        <div><span class="text-emerald-400">✓</span> <span class="text-text-secondary">dist/app</span> <span class="text-text-muted">(up to date)</span></div>
+                                        <div><span class="text-emerald-400">✓</span> <span class="text-text-secondary">test</span> <span class="text-text-muted">0.48s</span></div>
+                                        <div><span class="text-jake-strong">→</span> <span class="text-text-primary">./scripts/deploy.sh staging</span></div>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </a>
             </div>
-            <pre class="p-5 text-sm leading-relaxed overflow-x-auto"><code set:html={incrementalBuildExample}></code></pre>
-          </div>
-          <div class="bg-bg-code border border-border rounded-xl overflow-hidden">
-            <div class="flex items-center gap-2 px-4 py-3 border-b border-border bg-bg-secondary">
-              <Terminal size={16} class="text-text-muted" />
-              <span class="text-xs text-text-muted font-mono">Terminal</span>
+
+            <!-- Compact Extra Capabilities Strip -->
+            <div class="mt-5 grid sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                {extraCapabilities.map((cap) => (
+                    <div class="rounded-xl border border-border bg-bg-secondary/60 p-5 space-y-2">
+                        <div class="flex items-center gap-2.5 text-text-primary font-medium text-sm">
+                            <cap.icon size={15} class="text-jake shrink-0" />
+                            <span>{cap.title}</span>
+                        </div>
+                        <p class="text-xs text-text-muted leading-relaxed">{cap.desc}</p>
+                    </div>
+                ))}
             </div>
-            <pre class="p-5 text-sm leading-relaxed overflow-x-auto"><code set:html={incrementalOutput}></code></pre>
-          </div>
         </div>
-      </div>
-    </div>
-  </section>
+    </section>
 
-  <!-- Deep Dive: Developer Experience -->
-  <section class="py-32 border-t border-border bg-bg-secondary">
-    <div class="max-w-6xl mx-auto px-6">
-      <div class="grid lg:grid-cols-2 gap-16 items-center">
-        <!-- Left: Code (swapped) -->
-        <div class="space-y-6 order-2 lg:order-1">
-          <div class="bg-bg-code border border-border rounded-xl overflow-hidden">
-            <div class="flex items-center gap-2 px-4 py-3 border-b border-border bg-bg-tertiary">
-              <FileCode size={16} class="text-text-muted" />
-              <span class="text-xs text-text-muted font-mono">Jakefile</span>
+    <!-- Comparison Section: Make vs Just vs Jake -->
+    <section class="py-24 sm:py-28 border-t border-border bg-bg-secondary/45">
+        <div class="max-w-6xl mx-auto px-5 sm:px-6">
+            <div class="text-center max-w-2xl mx-auto mb-14 space-y-3">
+                <div class="eyebrow text-jake">Syntax Comparison</div>
+                <h2 class="display-section font-bold text-text-primary">
+                    Same build. <span class="text-gradient">Less friction.</span>
+                </h2>
+                <p class="text-base sm:text-lg text-text-secondary">
+                    Keep Make's incremental builds and Just's readability—without tab errors, <code class="text-text-primary text-sm">.PHONY</code>, or rebuilding on every run.
+                </p>
             </div>
-            <pre class="p-5 text-sm leading-relaxed overflow-x-auto"><code set:html={devExperienceExample}></code></pre>
-          </div>
-          <div class="bg-bg-code border border-border rounded-xl overflow-hidden">
-            <div class="flex items-center gap-2 px-4 py-3 border-b border-border bg-bg-tertiary">
-              <Terminal size={16} class="text-text-muted" />
-              <span class="text-xs text-text-muted font-mono">Terminal</span>
+
+            <div class="grid lg:grid-cols-3 gap-5">
+                <CodeWindow
+                    title="Makefile"
+                    badge="Make"
+                    code={makeCode}
+                    muted={true}
+                />
+                <CodeWindow
+                    title="justfile"
+                    badge="Just"
+                    code={justCode}
+                    muted={true}
+                />
+                <CodeWindow
+                    title="Jakefile"
+                    badge="Jake"
+                    code={jakeCode}
+                    highlighted={true}
+                />
             </div>
-            <pre class="p-5 text-sm leading-relaxed overflow-x-auto"><code set:html={devExperienceOutput}></code></pre>
-          </div>
-        </div>
-        <!-- Right: Content (swapped) -->
-        <div class="space-y-8 order-1 lg:order-2">
-          <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full border border-jake/30 bg-jake/5 text-sm text-jake">
-            <Sparkles size={14} />
-            The Just Advantage + More
-          </div>
-          <h2 class="text-4xl font-bold">
-            Code you <span class="text-gradient">want to read</span>
-          </h2>
-          <p class="text-xl text-text-secondary leading-relaxed">
-            Clean syntax without tab sensitivity or cryptic symbols. Plus intelligent tooling that catches your mistakes and helps you explore.
-          </p>
-          <ul class="space-y-4">
-            <li class="flex items-start gap-3">
-              <CheckCircle class="w-5 h-5 text-green-500 mt-0.5 flex-shrink-0" />
-              <span class="text-text-secondary"><span class="text-text-primary font-medium">Typo suggestions</span> — "Did you mean: build?" using Levenshtein distance</span>
-            </li>
-            <li class="flex items-start gap-3">
-              <CheckCircle class="w-5 h-5 text-green-500 mt-0.5 flex-shrink-0" />
-              <span class="text-text-secondary"><span class="text-text-primary font-medium">Recipe inspection</span> — <code class="text-jake text-sm">jake -s build</code> shows full details</span>
-            </li>
-            <li class="flex items-start gap-3">
-              <CheckCircle class="w-5 h-5 text-green-500 mt-0.5 flex-shrink-0" />
-              <span class="text-text-secondary"><span class="text-text-primary font-medium">Aliases</span> — <code class="text-jake text-sm">task build | b | compile:</code> for shortcuts</span>
-            </li>
-          </ul>
-        </div>
-      </div>
-    </div>
-  </section>
 
-  <!-- Deep Dive: Powerful Execution -->
-  <section class="py-32 border-t border-border">
-    <div class="max-w-6xl mx-auto px-6">
-      <div class="grid lg:grid-cols-2 gap-16 items-center">
-        <!-- Left: Content -->
-        <div class="space-y-8">
-          <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full border border-jake/30 bg-jake/5 text-sm text-jake">
-            <Zap size={14} />
-            Jake's Unique Strengths
-          </div>
-          <h2 class="text-4xl font-bold">
-            Run tasks <span class="text-gradient">your way</span>
-          </h2>
-          <p class="text-xl text-text-secondary leading-relaxed">
-            Parallel execution, live file watching, and conditional logic. Control exactly how and when your tasks run.
-          </p>
-          <ul class="space-y-4">
-            <li class="flex items-start gap-3">
-              <CheckCircle class="w-5 h-5 text-green-500 mt-0.5 flex-shrink-0" />
-              <span class="text-text-secondary"><span class="text-text-primary font-medium">Parallel jobs</span> — <code class="text-jake text-sm">jake -j4</code> runs independent tasks simultaneously</span>
-            </li>
-            <li class="flex items-start gap-3">
-              <CheckCircle class="w-5 h-5 text-green-500 mt-0.5 flex-shrink-0" />
-              <span class="text-text-secondary"><span class="text-text-primary font-medium">Watch mode</span> — <code class="text-jake text-sm">jake -w</code> rebuilds on file changes</span>
-            </li>
-            <li class="flex items-start gap-3">
-              <CheckCircle class="w-5 h-5 text-green-500 mt-0.5 flex-shrink-0" />
-              <span class="text-text-secondary"><span class="text-text-primary font-medium">Conditionals</span> — <code class="text-jake text-sm">@if</code>/<code class="text-jake text-sm">@elif</code>/<code class="text-jake text-sm">@else</code> for dynamic behavior</span>
-            </li>
-          </ul>
-        </div>
-        <!-- Right: Code -->
-        <div class="space-y-6">
-          <div class="bg-bg-code border border-border rounded-xl overflow-hidden">
-            <div class="flex items-center gap-2 px-4 py-3 border-b border-border bg-bg-secondary">
-              <FileCode size={16} class="text-text-muted" />
-              <span class="text-xs text-text-muted font-mono">Jakefile</span>
+            <div class="mt-8 grid sm:grid-cols-3 gap-4">
+                <div class="rounded-xl border border-border bg-bg-card px-5 py-4 flex items-start gap-3">
+                    <Check size={15} class="text-jake shrink-0 mt-0.5" />
+                    <div class="text-xs text-text-secondary leading-relaxed">
+                        <strong class="text-text-primary font-medium block mb-0.5">No tabs or .PHONY</strong>
+                        Spaces or tabs both work, and <code class="text-jake-light">task</code> recipes are always phony.
+                    </div>
+                </div>
+                <div class="rounded-xl border border-border bg-bg-card px-5 py-4 flex items-start gap-3">
+                    <Check size={15} class="text-jake shrink-0 mt-0.5" />
+                    <div class="text-xs text-text-secondary leading-relaxed">
+                        <strong class="text-text-primary font-medium block mb-0.5">SHA-256 file targets</strong>
+                        Native globs and content hashes skip unchanged work automatically.
+                    </div>
+                </div>
+                <div class="rounded-xl border border-border bg-bg-card px-5 py-4 flex items-start gap-3">
+                    <Check size={15} class="text-jake shrink-0 mt-0.5" />
+                    <div class="text-xs text-text-secondary leading-relaxed">
+                        <strong class="text-text-primary font-medium block mb-0.5">Gradual migration</strong>
+                        Run existing <code class="text-jake-light">make.*</code> and <code class="text-jake-light">just.*</code> targets directly from Jake.
+                    </div>
+                </div>
             </div>
-            <pre class="p-5 text-sm leading-relaxed overflow-x-auto"><code set:html={executionExample}></code></pre>
-          </div>
-          <div class="bg-bg-code border border-border rounded-xl overflow-hidden">
-            <div class="flex items-center gap-2 px-4 py-3 border-b border-border bg-bg-secondary">
-              <Terminal size={16} class="text-text-muted" />
-              <span class="text-xs text-text-muted font-mono">Terminal</span>
+        </div>
+    </section>
+
+    <!-- Interactive Tabbed Engineering Deep-Dive -->
+    <section class="py-24 sm:py-28 border-t border-border">
+        <div class="max-w-6xl mx-auto px-5 sm:px-6" data-deep-dive>
+            <div class="flex flex-col lg:flex-row lg:items-end justify-between gap-6 mb-10">
+                <div class="space-y-3 max-w-xl">
+                    <div class="eyebrow text-jake">In Practice</div>
+                    <h2 class="display-section font-bold text-text-primary">
+                        Engineered for real repositories.
+                    </h2>
+                </div>
+
+                <!-- Tab selector -->
+                <div
+                    class="flex flex-wrap gap-1.5 p-1 rounded-xl border border-border bg-bg-secondary"
+                    role="tablist"
+                    aria-label="Feature walkthroughs"
+                >
+                    {deepDives.map((item, idx) => (
+                        <button
+                            type="button"
+                            role="tab"
+                            id={`dd-tab-${item.id}`}
+                            aria-selected={idx === 0 ? "true" : "false"}
+                            aria-controls={`dd-panel-${item.id}`}
+                            data-dd-tab={item.id}
+                            class:list={[
+                                "px-3 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer inline-flex items-center gap-1.5",
+                                idx === 0
+                                    ? "bg-white/[0.1] text-text-primary shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]"
+                                    : "text-text-muted hover:text-text-secondary hover:bg-white/[0.04]",
+                            ]}
+                        >
+                            <span class="font-mono text-[10px] text-jake">{item.index}</span>
+                            <span>{item.tabLabel}</span>
+                        </button>
+                    ))}
+                </div>
             </div>
-            <pre class="p-5 text-sm leading-relaxed overflow-x-auto"><code set:html={executionOutput}></code></pre>
-          </div>
-        </div>
-      </div>
-    </div>
-  </section>
 
-  <!-- Deep Dive: Scale Gracefully -->
-  <section class="py-32 border-t border-border bg-bg-secondary">
-    <div class="max-w-6xl mx-auto px-6">
-      <div class="grid lg:grid-cols-2 gap-16 items-center">
-        <!-- Left: Code (swapped) -->
-        <div class="space-y-6 order-2 lg:order-1">
-          <div class="bg-bg-code border border-border rounded-xl overflow-hidden">
-            <div class="flex items-center gap-2 px-4 py-3 border-b border-border bg-bg-tertiary">
-              <FileCode size={16} class="text-text-muted" />
-              <span class="text-xs text-text-muted font-mono">Jakefile</span>
+            {deepDives.map((item, idx) => (
+                <div
+                    id={`dd-panel-${item.id}`}
+                    role="tabpanel"
+                    aria-labelledby={`dd-tab-${item.id}`}
+                    data-dd-panel={item.id}
+                    hidden={idx !== 0}
+                    class="surface-card rounded-2xl p-6 sm:p-8 lg:p-10 space-y-8"
+                >
+                    <div class="grid lg:grid-cols-12 gap-8 items-start">
+                        <div class="lg:col-span-5 space-y-4">
+                            <div class="eyebrow text-jake">{item.index} / {item.eyebrow}</div>
+                            <h3 class="text-2xl sm:text-3xl font-bold text-text-primary">
+                                {item.title}
+                            </h3>
+                            <p class="text-sm sm:text-base text-text-secondary leading-relaxed">
+                                {item.description}
+                            </p>
+                        </div>
+
+                        <div class="lg:col-span-7 flex flex-col justify-between gap-5 lg:pl-4">
+                            <ul class="space-y-3">
+                                {item.bullets.map((bullet) => (
+                                    <li class="flex items-start gap-3 text-sm text-text-secondary">
+                                        <span class="mt-0.5 w-5 h-5 rounded-md border border-emerald-500/30 bg-emerald-500/10 flex items-center justify-center shrink-0 text-emerald-400">
+                                            <Check size={12} strokeWidth={2.5} />
+                                        </span>
+                                        <span>{bullet}</span>
+                                    </li>
+                                ))}
+                            </ul>
+                            <div>
+                                <a
+                                    href={item.href}
+                                    class="inline-flex items-center gap-2 text-sm font-medium text-jake-light hover:text-white transition-colors"
+                                >
+                                    {item.linkLabel}
+                                    <ArrowRight size={15} />
+                                </a>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="grid lg:grid-cols-2 gap-5">
+                        <CodeWindow
+                            title={item.codeTitle}
+                            kind="file"
+                            highlighted={true}
+                            code={item.code}
+                        />
+                        <CodeWindow
+                            title={item.outputTitle}
+                            kind="terminal"
+                            code={item.output}
+                        />
+                    </div>
+                </div>
+            ))}
+        </div>
+    </section>
+
+    <!-- Closing CTA -->
+    <section class="py-24 sm:py-32 border-t border-border zenith-glow">
+        <div class="max-w-3xl mx-auto px-5 sm:px-6 text-center space-y-8">
+            <div class="space-y-4">
+                <div class="eyebrow text-jake">Get Started</div>
+                <h2 class="display-section font-bold text-text-primary">
+                    Ready to modernize your builds?
+                </h2>
+                <p class="text-lg text-text-secondary max-w-xl mx-auto">
+                    Install Jake in seconds, scaffold a starter file with <code class="text-text-primary text-base">jake init</code>, and keep your existing Makefile or Justfile running alongside it.
+                </p>
             </div>
-            <pre class="p-5 text-sm leading-relaxed overflow-x-auto"><code set:html={scaleExample}></code></pre>
-          </div>
-          <div class="bg-bg-code border border-border rounded-xl overflow-hidden">
-            <div class="flex items-center gap-2 px-4 py-3 border-b border-border bg-bg-tertiary">
-              <Terminal size={16} class="text-text-muted" />
-              <span class="text-xs text-text-muted font-mono">Terminal</span>
+
+            <InstallBar compact={true} idPrefix="cta-install" />
+
+            <div class="flex flex-wrap justify-center gap-3 pt-2">
+                <a
+                    href="/docs/introduction"
+                    class="inline-flex items-center gap-2 bg-jake hover:bg-jake-dark text-white px-6 py-3 rounded-lg text-sm font-semibold transition-colors glow"
+                >
+                    Read the Docs
+                    <ArrowRight size={16} />
+                </a>
+                <a
+                    href="/guides/migrating-from-make"
+                    class="inline-flex items-center gap-2 border border-border-light bg-bg-secondary hover:bg-bg-tertiary text-text-primary px-6 py-3 rounded-lg text-sm font-medium transition-colors"
+                >
+                    Migration Guides
+                </a>
+                <a
+                    href="https://github.com/HelgeSverre/jake"
+                    class="inline-flex items-center gap-2 border border-border bg-transparent hover:border-border-light text-text-secondary hover:text-text-primary px-6 py-3 rounded-lg text-sm font-medium transition-colors"
+                >
+                    Star on GitHub
+                </a>
             </div>
-            <pre class="p-5 text-sm leading-relaxed overflow-x-auto"><code set:html={scaleOutput}></code></pre>
-          </div>
         </div>
-        <!-- Right: Content (swapped) -->
-        <div class="space-y-8 order-1 lg:order-2">
-          <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full border border-jake/30 bg-jake/5 text-sm text-jake">
-            <Layers size={14} />
-            Organization & Safety
-          </div>
-          <h2 class="text-4xl font-bold">
-            From scripts to <span class="text-gradient">systems</span>
-          </h2>
-          <p class="text-xl text-text-secondary leading-relaxed">
-            Split your Jakefile into modules, validate requirements before running, and handle different platforms gracefully.
-          </p>
-          <ul class="space-y-4">
-            <li class="flex items-start gap-3">
-              <CheckCircle class="w-5 h-5 text-green-500 mt-0.5 flex-shrink-0" />
-              <span class="text-text-secondary"><span class="text-text-primary font-medium">Namespaced imports</span> — <code class="text-jake text-sm">@import "x.jake" as x</code></span>
-            </li>
-            <li class="flex items-start gap-3">
-              <CheckCircle class="w-5 h-5 text-green-500 mt-0.5 flex-shrink-0" />
-              <span class="text-text-secondary"><span class="text-text-primary font-medium">Validation</span> — <code class="text-jake text-sm">@needs</code> and <code class="text-jake text-sm">@require</code> catch issues early</span>
-            </li>
-            <li class="flex items-start gap-3">
-              <CheckCircle class="w-5 h-5 text-green-500 mt-0.5 flex-shrink-0" />
-              <span class="text-text-secondary"><span class="text-text-primary font-medium">Platform-specific</span> — <code class="text-jake text-sm">@platform macos linux</code> for OS-aware tasks</span>
-            </li>
-          </ul>
-        </div>
-      </div>
-    </div>
-  </section>
+    </section>
 
-  <!-- Code Examples Section -->
-  <section class="py-32 border-t border-border">
-    <div class="max-w-6xl mx-auto px-6">
-      <div class="text-center mb-16">
-        <h2 class="text-4xl font-bold mb-4">
-          Powerful <span class="text-gradient">by example</span>
-        </h2>
-        <p class="text-xl text-text-secondary max-w-2xl mx-auto">
-          See Jake in action with real-world examples.
-        </p>
-      </div>
+    <script>
+        // Hero Jakefile / Terminal preview switcher
+        document.querySelectorAll<HTMLElement>("[data-hero-preview]").forEach((root) => {
+            const tabs = root.querySelectorAll<HTMLButtonElement>("[data-hero-tab]");
+            const panels = root.querySelectorAll<HTMLElement>("[data-hero-panel]");
 
-      <div class="grid lg:grid-cols-2 gap-8">
-        <!-- Example 1: Watch Mode -->
-        <div class="bg-bg-card border border-border rounded-xl overflow-hidden">
-          <div class="px-6 py-4 border-b border-border">
-            <h3 class="font-semibold">Watch Mode</h3>
-            <p class="text-sm text-text-secondary mt-1">Automatically rebuild when files change</p>
-          </div>
-          <pre class="p-6 text-sm leading-relaxed overflow-x-auto"><code set:html={watchExample}></code></pre>
-        </div>
+            tabs.forEach((tab) => {
+                tab.addEventListener("click", () => {
+                    const key = tab.dataset.heroTab;
+                    tabs.forEach((t) => {
+                        const active = t === tab;
+                        t.setAttribute("aria-selected", String(active));
+                        t.classList.toggle("bg-white/[0.09]", active);
+                        t.classList.toggle("text-text-primary", active);
+                        t.classList.toggle("shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]", active);
+                        t.classList.toggle("text-text-muted", !active);
+                    });
+                    panels.forEach((panel) => {
+                        panel.hidden = panel.dataset.heroPanel !== key;
+                    });
+                });
+            });
+        });
 
-        <!-- Example 2: Parallel Execution -->
-        <div class="bg-bg-card border border-border rounded-xl overflow-hidden">
-          <div class="px-6 py-4 border-b border-border">
-            <h3 class="font-semibold">Parallel Execution</h3>
-            <p class="text-sm text-text-secondary mt-1">Run independent tasks simultaneously</p>
-          </div>
-          <pre class="p-6 text-sm leading-relaxed overflow-x-auto"><code set:html={parallelExample}></code></pre>
-        </div>
+        // Deep-dive tabbed walkthrough
+        document.querySelectorAll<HTMLElement>("[data-deep-dive]").forEach((root) => {
+            const tabs = root.querySelectorAll<HTMLButtonElement>("[data-dd-tab]");
+            const panels = root.querySelectorAll<HTMLElement>("[data-dd-panel]");
 
-        <!-- Example 3: Imports -->
-        <div class="bg-bg-card border border-border rounded-xl overflow-hidden">
-          <div class="px-6 py-4 border-b border-border">
-            <h3 class="font-semibold">Modular Imports</h3>
-            <p class="text-sm text-text-secondary mt-1">Split your Jakefile into reusable modules</p>
-          </div>
-          <pre class="p-6 text-sm leading-relaxed overflow-x-auto"><code set:html={importsExample}></code></pre>
-        </div>
-
-        <!-- Example 4: Hooks -->
-        <div class="bg-bg-card border border-border rounded-xl overflow-hidden">
-          <div class="px-6 py-4 border-b border-border">
-            <h3 class="font-semibold">Pre/Post Hooks</h3>
-            <p class="text-sm text-text-secondary mt-1">Setup and cleanup that always runs</p>
-          </div>
-          <pre class="p-6 text-sm leading-relaxed overflow-x-auto"><code set:html={hooksExample}></code></pre>
-        </div>
-      </div>
-    </div>
-  </section>
-
-  <!-- CTA Section -->
-  <section class="py-32 border-t border-border bg-bg-secondary relative overflow-hidden">
-    <div class="absolute inset-0 bg-radial opacity-50"></div>
-    <div class="max-w-3xl mx-auto px-6 text-center relative">
-      <h2 class="text-4xl lg:text-5xl font-bold mb-6">
-        Ready to <span class="text-gradient">modernize</span> your builds?
-      </h2>
-      <p class="text-xl text-text-secondary mb-10">
-        Get started with Jake in seconds. No complex setup required.
-      </p>
-
-      <div class="bg-bg-code border border-border rounded-xl p-6 mb-10 max-w-xl mx-auto">
-        <code class="text-lg">
-          <span class="text-text-muted">$</span>
-          <span class="text-text-secondary"> curl -fsSL</span>
-          <span class="text-jake"> jakefile.dev/install.sh</span>
-          <span class="text-text-secondary"> | sh</span>
-        </code>
-      </div>
-
-      <div class="flex flex-wrap justify-center gap-4">
-        <a href="/docs/introduction" class="inline-flex items-center gap-2 bg-jake hover:bg-jake-dark text-white px-8 py-4 rounded-xl font-semibold text-lg transition-all hover:scale-105 glow">
-          Read the Docs
-          <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 7l5 5m0 0l-5 5m5-5H6" />
-          </svg>
-        </a>
-        <a href="https://github.com/HelgeSverre/jake" class="inline-flex items-center gap-2 border border-border hover:border-jake/50 px-8 py-4 rounded-xl font-semibold text-lg transition-colors">
-          <svg class="w-5 h-5" fill="currentColor" viewBox="0 0 24 24">
-            <path fill-rule="evenodd" d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.531 1.032 1.531 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0112 6.844c.85.004 1.705.115 2.504.337 1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0022 12.017C22 6.484 17.522 2 12 2z" clip-rule="evenodd" />
-          </svg>
-          Star on GitHub
-        </a>
-      </div>
-    </div>
-  </section>
+            tabs.forEach((tab) => {
+                tab.addEventListener("click", () => {
+                    const key = tab.dataset.ddTab;
+                    tabs.forEach((t) => {
+                        const active = t === tab;
+                        t.setAttribute("aria-selected", String(active));
+                        t.classList.toggle("bg-white/[0.1]", active);
+                        t.classList.toggle("text-text-primary", active);
+                        t.classList.toggle("shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]", active);
+                        t.classList.toggle("text-text-muted", !active);
+                    });
+                    panels.forEach((panel) => {
+                        panel.hidden = panel.dataset.ddPanel !== key;
+                    });
+                });
+            });
+        });
+    </script>
 </BaseLayout>

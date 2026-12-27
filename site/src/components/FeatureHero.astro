@@ -1,0 +1,89 @@
+---
+import { ArrowLeft, Check } from "lucide-astro";
+import CodeWindow from "./CodeWindow.astro";
+
+interface Highlight {
+    label: string;
+    detail: string;
+}
+
+interface Props {
+    eyebrow: string;
+    title: string;
+    description: string;
+    highlights: Highlight[];
+    codeTitle: string;
+    codeKind?: "file" | "terminal";
+    codeBadge?: string;
+    code: string;
+}
+
+const {
+    eyebrow,
+    title,
+    description,
+    highlights,
+    codeTitle,
+    codeKind = "file",
+    codeBadge,
+    code,
+} = Astro.props;
+---
+
+<section class="hero-backdrop pt-28 pb-16 sm:pt-32 sm:pb-20 border-b border-border">
+    <div class="max-w-6xl mx-auto px-5 sm:px-6">
+        <nav aria-label="Breadcrumb" class="mb-8 flex items-center gap-2 text-xs font-mono text-text-muted">
+            <a
+                href="/features"
+                class="inline-flex items-center gap-1.5 text-text-secondary hover:text-text-primary transition-colors"
+            >
+                <ArrowLeft size={13} />
+                Features
+            </a>
+            <span aria-hidden="true">/</span>
+            <span class="text-text-primary">{title}</span>
+        </nav>
+
+        <div class="grid lg:grid-cols-12 gap-10 lg:gap-12 items-center">
+            <div class="lg:col-span-6 space-y-6">
+                <div class="inline-flex items-center gap-2 px-2.5 py-1 rounded-md border border-jake/30 bg-jake/10 eyebrow text-jake-light">
+                    <slot name="icon" />
+                    <span>{eyebrow}</span>
+                </div>
+
+                <h1 class="display-feature font-bold text-text-primary">
+                    {title}
+                </h1>
+
+                <p class="text-lg text-text-secondary leading-relaxed max-w-xl">
+                    {description}
+                </p>
+
+                <ul class="space-y-3 pt-1">
+                    {highlights.map((item) => (
+                        <li class="flex items-start gap-3 text-sm">
+                            <span class="mt-0.5 w-5 h-5 rounded-md border border-emerald-500/30 bg-emerald-500/10 flex items-center justify-center shrink-0 text-emerald-400">
+                                <Check size={12} strokeWidth={2.5} />
+                            </span>
+                            <span class="text-text-secondary leading-relaxed">
+                                <strong class="text-text-primary font-medium">{item.label}</strong>
+                                {" — "}
+                                <Fragment set:html={item.detail} />
+                            </span>
+                        </li>
+                    ))}
+                </ul>
+            </div>
+
+            <div class="lg:col-span-6">
+                <CodeWindow
+                    title={codeTitle}
+                    kind={codeKind}
+                    badge={codeBadge}
+                    highlighted={true}
+                    code={code}
+                />
+            </div>
+        </div>
+    </div>
+</section>

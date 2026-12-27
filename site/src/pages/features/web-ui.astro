@@ -1,342 +1,258 @@
 ---
-import BaseLayout from '../../layouts/BaseLayout.astro';
-import { Monitor, Terminal, CheckCircle, ArrowRight, ArrowLeft, Search, Play, Zap, Settings } from 'lucide-astro';
+import BaseLayout from "../../layouts/BaseLayout.astro";
+import FeatureHero from "../../components/FeatureHero.astro";
+import FeatureNextCta from "../../components/FeatureNextCta.astro";
+import CodeWindow from "../../components/CodeWindow.astro";
+import {
+    Monitor,
+    Search,
+    Zap,
+    SlidersHorizontal,
+    ShieldCheck,
+    Check,
+} from "lucide-astro";
 
-const codeExample = `<span class="text-syntax-comment"># Start the web UI</span>
+const codeExample = `<span class="text-syntax-comment"># Launch the local Web UI</span>
 <span class="text-text-muted">$</span> jake --web
 
-<span class="text-blue-400">[webui]</span> Starting web server...
-<span class="text-blue-400">[webui]</span> Listening on <span class="text-jake">http://127.0.0.1:8420</span>
-<span class="text-blue-400">[webui]</span> Opening browser...
+<span class="text-sky-400">[webui]</span> Starting server on <span class="text-jake-light">http://127.0.0.1:8420</span>
+<span class="text-sky-400">[webui]</span> Opening browser...
 
-<span class="text-syntax-comment"># Or specify a custom port</span>
-<span class="text-text-muted">$</span> jake --web --port 3000`;
+<span class="text-syntax-comment"># Combine with parallel workers or custom port</span>
+<span class="text-text-muted">$</span> jake --web --port 3000 -j4`;
 
-const outputExample = `<span class="text-blue-400">[webui]</span> Client connected
-<span class="text-blue-400">[webui]</span> Loaded 12 recipes from Jakefile
+const outputExample = `<span class="text-sky-400">[webui]</span> Client connected (127.0.0.1)
+<span class="text-sky-400">[webui]</span> Loaded 12 recipes from Jakefile
 
-<span class="text-text-muted"># User clicks "Run" on build task...</span>
-
-<span class="text-jake">→</span> build
-  Running TypeScript compiler...
+<span class="text-syntax-comment"># Triggered from browser (deploy env=staging)</span>
+<span class="text-jake-strong">→</span> build
   tsc --noEmit
-<span class="text-green-500">✓</span> build <span class="text-text-muted">(2.34s)</span>
+<span class="text-emerald-400">✓</span> build   <span class="text-text-muted">2.34s</span>
+<span class="text-jake-strong">→</span> deploy
+<span class="text-emerald-400">✓</span> deploy  <span class="text-text-muted">1.12s</span>`;
 
-<span class="text-blue-400">[webui]</span> Task completed successfully`;
+const steps = [
+    {
+        num: "01",
+        title: "Start Local Server",
+        body: "Run jake --web (optionally with --port, -j, or -v). Jake binds strictly to 127.0.0.1 and opens your browser unless CI or JAKE_NO_BROWSER is set.",
+    },
+    {
+        num: "02",
+        title: "Discover, Filter & Parameterize",
+        body: "Browse grouped recipes, filter instantly with Ctrl+K, inspect dependencies, and fill in recipe parameters before launching.",
+    },
+    {
+        num: "03",
+        title: "Stream Logs & Control Runs",
+        body: "Output tees live to both the browser and your terminal over WebSocket. Approve @confirm dialogs inline or stop running task trees cleanly.",
+    },
+];
 
-const features = [
-  {
-    icon: 'Search',
-    title: 'Recipe Browser',
-    description: 'Browse all recipes with search and filter. Use Ctrl+K for quick search, j/k for navigation.',
-  },
-  {
-    icon: 'Zap',
-    title: 'Live Output',
-    description: 'Real-time streaming via WebSocket. Watch command output as it happens with color-coded status.',
-  },
-  {
-    icon: 'Settings',
-    title: 'Parameters & Dry-run',
-    description: 'Input fields for recipe parameters. Preview commands with dry-run before executing.',
-  },
-  {
-    icon: 'Play',
-    title: 'Quick Actions',
-    description: 'One-click run buttons for each recipe. Stop running tasks instantly with cancel support.',
-  },
+const capabilities = [
+    {
+        icon: Search,
+        title: "Visual Recipe Discovery",
+        desc: "Browse grouped tasks with descriptions, dependencies, and keyboard shortcuts (j/k to navigate, Ctrl+K to search, Enter to run).",
+    },
+    {
+        icon: Zap,
+        title: "Real-Time Streaming & -j Parity",
+        desc: "Incremental DOM log rendering streams stdout/stderr live via WebSocket, tracks parallel dependency tasks, and preserves history per recipe.",
+    },
+    {
+        icon: SlidersHorizontal,
+        title: "Parameters & Interactive @confirm",
+        desc: "Pass named parameters straight from the detail panel and approve or decline @confirm prompts via accessible browser dialogs.",
+    },
+    {
+        icon: ShieldCheck,
+        title: "Local-Only Security",
+        desc: "Binds exclusively to 127.0.0.1, validates loopback Host & Origin headers against CSWSH, blocks private recipes, and never leaks Jakefile variables.",
+    },
 ];
 
 const commands = [
-  { cmd: 'jake --web', desc: 'Start web UI on default port 8420' },
-  { cmd: 'jake --web --port 3000', desc: 'Use a custom port' },
-];
-
-const uiSections = [
-  { name: 'Sidebar', desc: 'Recipe list with search, groups, and keyboard navigation' },
-  { name: 'Detail Panel', desc: 'Recipe info, dependencies, parameters, and action buttons' },
-  { name: 'Output Area', desc: 'Real-time command output with status indicators' },
+    { cmd: "jake --web", desc: "Start Web UI on default port 8420" },
+    { cmd: "jake --web --port 3000", desc: "Bind to a custom localhost port" },
+    { cmd: "jake --web -j4 --verbose", desc: "Inherit parallel workers and verbose output" },
+    { cmd: "JAKE_NO_BROWSER=1 jake --web", desc: "Start server without auto-opening a browser tab" },
 ];
 ---
 
-<BaseLayout title="Web UI - Jake">
-  <!-- Hero -->
-  <section class="relative pt-32 pb-16 bg-grid bg-radial overflow-hidden">
-    <div class="max-w-6xl mx-auto px-6">
-      <a href="/features" class="inline-flex items-center gap-2 text-text-secondary hover:text-text-primary transition-colors mb-8">
-        <ArrowLeft size={16} />
-        All Features
-      </a>
+<BaseLayout title="Web UI — Jake">
+    <FeatureHero
+        eyebrow="Browser-Based Control"
+        title="Web UI"
+        description="Explore and run Jakefiles from a local dark-mode dashboard embedded right inside the binary. Live WebSocket output, parameter forms, interactive @confirm dialogs, and full CLI parity."
+        highlights={[
+            { label: "Embedded in the binary", detail: "Zero runtime assets or Node server—just run <code class='text-jake-light'>jake --web</code>" },
+            { label: "Real-time WebSocket streaming", detail: "Watch output live and cancel running command trees anytime" },
+            { label: "Hardened loopback server", detail: "Binds to <code class='text-jake-light'>127.0.0.1</code> with Host/Origin CSWSH validation" },
+        ]}
+        codeTitle="Terminal"
+        codeKind="terminal"
+        codeBadge="127.0.0.1:8420"
+        code={codeExample}
+    >
+        <Monitor slot="icon" size={13} />
+    </FeatureHero>
 
-      <div class="grid lg:grid-cols-2 gap-16 items-center">
-        <div class="space-y-6">
-          <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full border border-jake/30 bg-jake/5 text-sm text-jake">
-            <Monitor size={14} />
-            Browser-Based Control
-          </div>
+    <!-- Interactive Demo (Front & Center!) -->
+    <section class="py-20 sm:py-24">
+        <div class="max-w-6xl mx-auto px-5 sm:px-6">
+            <div class="flex flex-col md:flex-row md:items-end justify-between gap-4 mb-8">
+                <div class="space-y-2 max-w-xl">
+                    <div class="eyebrow text-jake">Interactive Preview</div>
+                    <h2 class="display-section font-bold text-text-primary">Try the interface right here</h2>
+                    <p class="text-sm sm:text-base text-text-secondary">
+                        Click any recipe to inspect and run it, or select <strong class="text-jake-light">Take a Tour</strong> inside the preview for a guided walkthrough.
+                    </p>
+                </div>
 
-          <h1 class="text-5xl font-bold">
-            <span class="text-gradient">Web UI</span>
-          </h1>
-
-          <p class="text-xl text-text-secondary leading-relaxed">
-            Run your build tasks from a beautiful dark-themed browser interface.
-            Visual recipe discovery, real-time output streaming, and keyboard navigation.
-          </p>
-
-          <ul class="space-y-3">
-            <li class="flex items-start gap-3">
-              <CheckCircle class="w-5 h-5 text-green-500 mt-0.5 flex-shrink-0" />
-              <span class="text-text-secondary"><span class="text-text-primary font-medium">Visual recipe browser</span> — See all tasks with descriptions and dependencies</span>
-            </li>
-            <li class="flex items-start gap-3">
-              <CheckCircle class="w-5 h-5 text-green-500 mt-0.5 flex-shrink-0" />
-              <span class="text-text-secondary"><span class="text-text-primary font-medium">Real-time streaming</span> — Watch output as commands execute via WebSocket</span>
-            </li>
-            <li class="flex items-start gap-3">
-              <CheckCircle class="w-5 h-5 text-green-500 mt-0.5 flex-shrink-0" />
-              <span class="text-text-secondary"><span class="text-text-primary font-medium">Keyboard navigation</span> — <code class="text-jake">j/k</code> to navigate, <code class="text-jake">Ctrl+K</code> to search</span>
-            </li>
-            <li class="flex items-start gap-3">
-              <CheckCircle class="w-5 h-5 text-green-500 mt-0.5 flex-shrink-0" />
-              <span class="text-text-secondary"><span class="text-text-primary font-medium">Localhost only</span> — Secure by default, only accessible from your machine</span>
-            </li>
-          </ul>
-        </div>
-
-        <div class="space-y-4">
-          <div class="bg-bg-code border border-border rounded-xl overflow-hidden glow-sm">
-            <div class="flex items-center gap-2 px-4 py-3 border-b border-border bg-bg-secondary">
-              <Terminal size={16} class="text-text-muted" />
-              <span class="text-xs text-text-muted font-mono">Terminal</span>
+                <div class="flex items-center gap-2 text-xs text-text-muted font-mono shrink-0">
+                    <kbd class="px-2 py-1 rounded border border-border-light bg-bg-secondary text-text-primary">j</kbd>
+                    <kbd class="px-2 py-1 rounded border border-border-light bg-bg-secondary text-text-primary">k</kbd>
+                    <span>navigate</span>
+                    <span class="mx-1">·</span>
+                    <kbd class="px-2 py-1 rounded border border-border-light bg-bg-secondary text-text-primary">Enter</kbd>
+                    <span>run</span>
+                </div>
             </div>
-            <pre class="p-5 text-sm leading-relaxed overflow-x-auto"><code set:html={codeExample}></code></pre>
-          </div>
-        </div>
-      </div>
-    </div>
-  </section>
 
-  <!-- How It Works -->
-  <section class="py-20 border-t border-border">
-    <div class="max-w-6xl mx-auto px-6">
-      <h2 class="text-3xl font-bold mb-4 text-center">How It Works</h2>
-      <p class="text-text-secondary text-center mb-12 max-w-2xl mx-auto">
-        Start a local web server and control Jake from your browser.
-      </p>
-
-      <div class="grid lg:grid-cols-2 gap-8 items-start">
-        <div class="space-y-4">
-          <div class="bg-bg-card border border-border rounded-xl p-6">
-            <div class="flex items-center gap-3 mb-3">
-              <span class="w-8 h-8 rounded-full bg-jake/10 text-jake flex items-center justify-center font-semibold">1</span>
-              <h3 class="font-semibold">Start the Server</h3>
+            <div class="surface-code-accent top-hairline rounded-2xl overflow-hidden">
+                <!-- Browser frame header -->
+                <div class="px-4 py-2.5 border-b border-border bg-white/[0.025] flex items-center justify-between gap-4">
+                    <div class="flex items-center gap-2 font-mono text-xs text-text-secondary">
+                        <Monitor size={13} class="text-jake" />
+                        <span>http://127.0.0.1:8420</span>
+                    </div>
+                    <span class="font-mono text-[11px] px-2 py-0.5 rounded-md border border-emerald-500/30 bg-emerald-500/10 text-emerald-400">
+                        Interactive Demo
+                    </span>
+                </div>
+                <div class="aspect-[16/10] bg-bg-code">
+                    <iframe
+                        src="/demos/webui-demo.html"
+                        class="block w-full h-full border-0"
+                        title="Jake Web UI Interactive Demo"
+                        loading="lazy"
+                    ></iframe>
+                </div>
             </div>
-            <p class="text-text-secondary text-sm">
-              Run <code class="text-jake">jake --web</code> to start the web server. Your browser opens automatically to the UI.
-            </p>
-          </div>
+        </div>
+    </section>
 
-          <div class="bg-bg-card border border-border rounded-xl p-6">
-            <div class="flex items-center gap-3 mb-3">
-              <span class="w-8 h-8 rounded-full bg-jake/10 text-jake flex items-center justify-center font-semibold">2</span>
-              <h3 class="font-semibold">Browse Recipes</h3>
+    <!-- Capabilities Grid -->
+    <section class="py-20 sm:py-24 border-t border-border bg-bg-secondary/50">
+        <div class="max-w-6xl mx-auto px-5 sm:px-6">
+            <div class="max-w-2xl mb-12 space-y-3">
+                <div class="eyebrow text-jake">Built for Teams &amp; Complex Repos</div>
+                <h2 class="display-section font-bold text-text-primary">Full parity with the CLI</h2>
             </div>
-            <p class="text-text-secondary text-sm">
-              The sidebar shows all recipes with descriptions. Use search or keyboard navigation to find tasks quickly.
-            </p>
-          </div>
 
-          <div class="bg-bg-card border border-border rounded-xl p-6">
-            <div class="flex items-center gap-3 mb-3">
-              <span class="w-8 h-8 rounded-full bg-jake/10 text-jake flex items-center justify-center font-semibold">3</span>
-              <h3 class="font-semibold">Run with Live Output</h3>
+            <div class="grid md:grid-cols-2 gap-5">
+                {capabilities.map((cap) => (
+                    <div class="surface-card rounded-2xl p-6 space-y-3">
+                        <div class="flex items-center gap-3">
+                            <span class="w-9 h-9 rounded-lg border border-jake/30 bg-jake/10 flex items-center justify-center text-jake shrink-0">
+                                <cap.icon size={18} strokeWidth={1.75} />
+                            </span>
+                            <h3 class="font-semibold text-base text-text-primary">{cap.title}</h3>
+                        </div>
+                        <p class="text-sm text-text-secondary leading-relaxed">{cap.desc}</p>
+                    </div>
+                ))}
             </div>
-            <p class="text-text-secondary text-sm">
-              Click Run or press Enter. Output streams in real-time via WebSocket. Cancel anytime with the Stop button.
-            </p>
-          </div>
         </div>
+    </section>
 
-        <div class="bg-bg-code border border-border rounded-xl overflow-hidden">
-          <div class="flex items-center gap-2 px-4 py-3 border-b border-border bg-bg-secondary">
-            <Terminal size={16} class="text-text-muted" />
-            <span class="text-xs text-text-muted font-mono">Terminal</span>
-          </div>
-          <pre class="p-5 text-sm leading-relaxed overflow-x-auto"><code set:html={outputExample}></code></pre>
-        </div>
-      </div>
-    </div>
-  </section>
-
-  <!-- Interactive Demo -->
-  <section class="py-20 border-t border-border bg-bg-secondary">
-    <div class="max-w-6xl mx-auto px-6">
-      <h2 class="text-3xl font-bold mb-4 text-center">Try It</h2>
-      <p class="text-text-secondary text-center mb-8 max-w-2xl mx-auto">
-        Explore the interface with this interactive demo. Click <strong class="text-jake">Take a Tour</strong> for a guided walkthrough.
-      </p>
-
-      <div class="relative rounded-xl overflow-hidden border border-border glow-sm">
-        <div class="aspect-[16/10] bg-bg-code">
-          <iframe
-            src="/demos/webui-demo.html"
-            class="w-full h-full border-0"
-            title="Jake Web UI Interactive Demo"
-            loading="lazy"
-          ></iframe>
-        </div>
-      </div>
-
-      <p class="text-text-muted text-sm text-center mt-4">
-        Use <kbd class="px-1.5 py-0.5 bg-bg-code border border-border rounded text-xs">j</kbd> / <kbd class="px-1.5 py-0.5 bg-bg-code border border-border rounded text-xs">k</kbd> to navigate, <kbd class="px-1.5 py-0.5 bg-bg-code border border-border rounded text-xs">Enter</kbd> to run
-      </p>
-    </div>
-  </section>
-
-  <!-- Features Grid -->
-  <section class="py-20 border-t border-border">
-    <div class="max-w-6xl mx-auto px-6">
-      <h2 class="text-3xl font-bold mb-4 text-center">Features</h2>
-      <p class="text-text-secondary text-center mb-12">
-        Everything you need to run tasks visually.
-      </p>
-
-      <div class="grid md:grid-cols-2 gap-6">
-        {features.map((feature) => (
-          <div class="bg-bg-card border border-border rounded-xl p-6">
-            <div class="flex items-center gap-3 mb-3">
-              {feature.icon === 'Search' && <Search size={20} class="text-jake" />}
-              {feature.icon === 'Zap' && <Zap size={20} class="text-jake" />}
-              {feature.icon === 'Settings' && <Settings size={20} class="text-jake" />}
-              {feature.icon === 'Play' && <Play size={20} class="text-jake" />}
-              <h3 class="font-semibold">{feature.title}</h3>
+    <!-- How It Works -->
+    <section class="py-20 sm:py-24 border-t border-border">
+        <div class="max-w-6xl mx-auto px-5 sm:px-6">
+            <div class="max-w-2xl mb-12 space-y-3">
+                <div class="eyebrow text-jake">Workflow</div>
+                <h2 class="display-section font-bold text-text-primary">How it works</h2>
             </div>
-            <p class="text-text-secondary text-sm">{feature.description}</p>
-          </div>
-        ))}
-      </div>
-    </div>
-  </section>
 
-  <!-- Interface Layout -->
-  <section class="py-20 border-t border-border">
-    <div class="max-w-4xl mx-auto px-6">
-      <h2 class="text-3xl font-bold mb-4 text-center">Interface Layout</h2>
-      <p class="text-text-secondary text-center mb-12">
-        A clean, focused interface for running tasks.
-      </p>
+            <div class="grid lg:grid-cols-12 gap-8 items-start">
+                <div class="lg:col-span-5 space-y-4">
+                    {steps.map((step) => (
+                        <div class="surface-card rounded-xl p-5 flex items-start gap-4">
+                            <span class="font-mono text-xs font-semibold px-2 py-1 rounded-md border border-jake/30 bg-jake/10 text-jake-light shrink-0">
+                                {step.num}
+                            </span>
+                            <div class="space-y-1">
+                                <h3 class="font-semibold text-sm text-text-primary">{step.title}</h3>
+                                <p class="text-xs text-text-secondary leading-relaxed">{step.body}</p>
+                            </div>
+                        </div>
+                    ))}
+                </div>
 
-      <div class="bg-bg-card border border-border rounded-xl overflow-hidden">
-        <div class="grid md:grid-cols-3 divide-y md:divide-y-0 md:divide-x divide-zinc-800">
-          {uiSections.map((section) => (
-            <div class="p-6 text-center">
-              <h3 class="font-semibold mb-2">{section.name}</h3>
-              <p class="text-text-secondary text-sm">{section.desc}</p>
+                <div class="lg:col-span-7">
+                    <CodeWindow
+                        title="Terminal tee"
+                        kind="terminal"
+                        badge="Live sync"
+                        code={outputExample}
+                    />
+                </div>
             </div>
-          ))}
         </div>
-      </div>
+    </section>
 
-      <div class="mt-8 bg-bg-code border border-border rounded-xl p-6">
-        <div class="grid md:grid-cols-3 gap-4 text-sm">
-          <div class="bg-bg-secondary rounded-lg p-4 border border-border">
-            <div class="text-jake font-medium mb-2">Sidebar</div>
-            <div class="text-text-muted space-y-1 text-xs">
-              <div>build</div>
-              <div>test</div>
-              <div class="text-jake">deploy ←</div>
-              <div>clean</div>
+    <!-- CLI vs Web UI & Usage -->
+    <section class="py-20 sm:py-24 border-t border-border bg-bg-secondary/50">
+        <div class="max-w-5xl mx-auto px-5 sm:px-6 space-y-16">
+            <div>
+                <div class="text-center mb-10 space-y-3">
+                    <div class="eyebrow text-jake">Two Surfaces, One Engine</div>
+                    <h2 class="display-section font-bold text-text-primary">CLI &amp; Web UI together</h2>
+                </div>
+
+                <div class="grid md:grid-cols-2 gap-5">
+                    <div class="surface-card rounded-2xl p-6 space-y-4">
+                        <div class="font-mono text-xs uppercase tracking-wider text-text-muted">Command Line</div>
+                        <ul class="space-y-2.5 text-sm text-text-secondary">
+                            <li class="flex items-center gap-2.5"><Check size={14} class="text-text-muted" /> Instant for muscle-memory commands</li>
+                            <li class="flex items-center gap-2.5"><Check size={14} class="text-text-muted" /> Scriptable in CI pipelines &amp; git hooks</li>
+                            <li class="flex items-center gap-2.5"><Check size={14} class="text-text-muted" /> Works over SSH and headless terminals</li>
+                            <li class="flex items-center gap-2.5"><Check size={14} class="text-text-muted" /> Machine-readable <code class="text-text-primary text-xs">--json</code> and <code class="text-text-primary text-xs">--summary</code></li>
+                        </ul>
+                    </div>
+
+                    <div class="surface-code-accent top-hairline rounded-2xl p-6 space-y-4">
+                        <div class="font-mono text-xs uppercase tracking-wider text-jake-light">Web UI</div>
+                        <ul class="space-y-2.5 text-sm text-text-secondary">
+                            <li class="flex items-center gap-2.5"><Check size={14} class="text-emerald-400" /> Visual recipe onboarding for teammates</li>
+                            <li class="flex items-center gap-2.5"><Check size={14} class="text-emerald-400" /> Clickable dependency badges &amp; command previews</li>
+                            <li class="flex items-center gap-2.5"><Check size={14} class="text-emerald-400" /> Per-recipe persistent output history</li>
+                            <li class="flex items-center gap-2.5"><Check size={14} class="text-emerald-400" /> Browser-native <code class="text-jake-light text-xs">@confirm</code> approval &amp; Stop button</li>
+                        </ul>
+                    </div>
+                </div>
             </div>
-          </div>
-          <div class="bg-bg-secondary rounded-lg p-4 border border-border">
-            <div class="text-text-primary font-medium mb-2">deploy</div>
-            <div class="text-text-muted text-xs mb-2">Deploy to production server</div>
-            <div class="text-xs text-text-secondary">Depends on: build, test</div>
-          </div>
-          <div class="bg-bg-secondary rounded-lg p-4 border border-border font-mono">
-            <div class="text-green-500 text-xs">✓ build (1.2s)</div>
-            <div class="text-green-500 text-xs">✓ test (3.4s)</div>
-            <div class="text-jake text-xs">→ deploy...</div>
-          </div>
-        </div>
-      </div>
-    </div>
-  </section>
 
-  <!-- Commands -->
-  <section class="py-20 border-t border-border bg-bg-secondary">
-    <div class="max-w-3xl mx-auto px-6">
-      <h2 class="text-3xl font-bold mb-4 text-center">Usage</h2>
-      <p class="text-text-secondary text-center mb-12">
-        Start the web UI with a single command.
-      </p>
-
-      <div class="bg-bg-code border border-border rounded-xl overflow-hidden">
-        <div class="divide-y divide-zinc-800">
-          {commands.map((item) => (
-            <div class="flex items-center justify-between px-6 py-4">
-              <code class="text-jake font-mono">{item.cmd}</code>
-              <span class="text-text-muted text-sm">{item.desc}</span>
+            <div class="max-w-3xl mx-auto">
+                <h3 class="text-xl font-bold text-text-primary text-center mb-6">Launch options</h3>
+                <div class="surface-code rounded-2xl overflow-hidden divide-y divide-white/[0.06]">
+                    {commands.map((item) => (
+                        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-5 py-3.5">
+                            <code class="text-sm font-mono text-jake-light">{item.cmd}</code>
+                            <span class="text-xs text-text-secondary">{item.desc}</span>
+                        </div>
+                    ))}
+                </div>
             </div>
-          ))}
         </div>
-      </div>
-    </div>
-  </section>
+    </section>
 
-  <!-- vs CLI -->
-  <section class="py-20 border-t border-border">
-    <div class="max-w-4xl mx-auto px-6">
-      <h2 class="text-3xl font-bold mb-4 text-center">vs Command Line</h2>
-      <p class="text-text-secondary text-center mb-12">
-        The Web UI complements the CLI for different workflows.
-      </p>
-
-      <div class="grid md:grid-cols-2 gap-6">
-        <div class="bg-bg-card border border-border rounded-xl overflow-hidden">
-          <div class="px-4 py-3 border-b border-border">
-            <span class="font-mono text-sm text-text-secondary">Command Line</span>
-          </div>
-          <div class="p-5 text-sm text-text-secondary space-y-2">
-            <p>• Fast for known commands</p>
-            <p>• Scriptable and automatable</p>
-            <p>• Works over SSH</p>
-            <p>• Integrates with shell history</p>
-          </div>
-        </div>
-
-        <div class="bg-bg-card border border-jake/30 rounded-xl overflow-hidden glow-sm">
-          <div class="px-4 py-3 border-b border-border">
-            <span class="font-mono text-sm text-jake">Web UI</span>
-          </div>
-          <div class="p-5 text-sm text-text-secondary space-y-2">
-            <p>• <span class="text-text-primary">Visual recipe discovery</span></p>
-            <p>• <span class="text-text-primary">See all dependencies at a glance</span></p>
-            <p>• <span class="text-text-primary">Persistent output history</span></p>
-            <p>• <span class="text-text-primary">Parameter inputs with validation</span></p>
-          </div>
-        </div>
-      </div>
-    </div>
-  </section>
-
-  <!-- CTA -->
-  <section class="py-20 border-t border-border bg-bg-secondary">
-    <div class="max-w-3xl mx-auto px-6 text-center">
-      <h2 class="text-3xl font-bold mb-4">Try the Web UI</h2>
-      <p class="text-text-secondary text-lg mb-8">Run <code class="text-jake">jake --web</code> in any project with a Jakefile.</p>
-
-      <div class="flex flex-wrap justify-center gap-4">
-        <a href="/docs/introduction" class="inline-flex items-center gap-2 bg-jake hover:bg-jake-dark text-white px-6 py-3 rounded-lg font-medium transition-all hover:scale-105">
-          Read the Docs
-          <ArrowRight size={18} />
-        </a>
-        <a href="/features/watch-mode" class="inline-flex items-center gap-2 border border-border hover:border-jake/50 px-6 py-3 rounded-lg font-medium transition-colors">
-          Next: Watch Mode
-          <ArrowRight size={18} />
-        </a>
-      </div>
-    </div>
-  </section>
+    <FeatureNextCta
+        title="Launch the Web UI in any project"
+        subtitle="Read the Web UI documentation for reconnection behavior, security guarantees, and CLI flags."
+        docsHref="/docs/web-ui"
+        docsLabel="Web UI Docs"
+        prev={{ href: "/features/watch-mode", title: "Watch Mode" }}
+    />
 </BaseLayout>

@@ -1,5 +1,18 @@
 ---
 import "../styles/global.css";
+import {
+    Package,
+    Zap,
+    Anchor,
+    FolderInput,
+    RefreshCw,
+    Monitor,
+    ChevronDown,
+    Menu,
+    X,
+    ArrowUpRight,
+    LayoutGrid,
+} from "lucide-astro";
 
 interface Props {
     title: string;
@@ -8,9 +21,51 @@ interface Props {
 
 const {
     title,
-    description = "The best of Make and Just, combined. File dependencies, clean syntax, parallel execution, and more.",
+    description = "The best of Make and Just, combined. SHA-256 file targets, clean syntax, parallel execution, hooks, watch mode, and a built-in Web UI.",
 } = Astro.props;
+
 const logo = "{j}";
+const pathname = Astro.url.pathname.replace(/\/+$/, "") || "/";
+const isFeaturesRoute = pathname === "/features" || pathname.startsWith("/features/");
+
+const featureLinks = [
+    {
+        href: "/features/file-targets",
+        title: "File Targets",
+        desc: "SHA-256 content-hashed incremental builds",
+        icon: Package,
+    },
+    {
+        href: "/features/parallel-execution",
+        title: "Parallel Execution",
+        desc: "Dependency-aware worker pool with -j",
+        icon: Zap,
+    },
+    {
+        href: "/features/hooks",
+        title: "Hooks",
+        desc: "Guaranteed cleanup and error handlers",
+        icon: Anchor,
+    },
+    {
+        href: "/features/imports",
+        title: "Imports & Modules",
+        desc: "Namespaced and @rooted multi-file builds",
+        icon: FolderInput,
+    },
+    {
+        href: "/features/watch-mode",
+        title: "Watch Mode",
+        desc: "Auto-rebuild & live Jakefile reload",
+        icon: RefreshCw,
+    },
+    {
+        href: "/features/web-ui",
+        title: "Web UI",
+        desc: "Local browser dashboard with live streaming",
+        icon: Monitor,
+    },
+];
 ---
 
 <!doctype html>
@@ -20,11 +75,12 @@ const logo = "{j}";
         <meta name="viewport" content="width=device-width, initial-scale=1.0" />
         <title>{title}</title>
         <meta name="description" content={description} />
+        <meta name="theme-color" content="#09090b" />
         <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
         <link rel="preconnect" href="https://fonts.googleapis.com" />
         <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
         <link
-            href="https://fonts.googleapis.com/css2?family=Fira+Code:wght@400;500;600;700&family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap"
+            href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap"
             rel="stylesheet"
         />
         <meta property="og:title" content={title} />
@@ -32,139 +88,149 @@ const logo = "{j}";
         <meta property="og:image" content="https://jakefile.dev/og-image.png" />
         <meta name="twitter:card" content="summary_large_image" />
     </head>
-    <body class="bg-bg-primary text-text-primary antialiased">
-        <!-- Navigation -->
-        <nav
-            class="fixed top-0 left-0 right-0 z-50 bg-bg-primary/80 backdrop-blur-xl border-b border-border"
+    <body class="bg-bg-primary text-text-primary antialiased selection:bg-jake/20 selection:text-white">
+        <a
+            href="#main-content"
+            class="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[100] focus:px-4 focus:py-2 focus:rounded-lg focus:bg-jake focus:text-white focus:text-sm focus:font-medium"
         >
-            <div
-                class="max-w-6xl mx-auto px-6 h-16 flex items-center justify-between"
-            >
-                <a
-                    href="/"
-                    class="flex items-center gap-2 text-xl font-semibold"
-                >
-                    <span
-                        class="text-jake font-mono"
-                        style="font-family: 'Fira Code', monospace;"
-                        >{logo}</span
-                    >
-                    <span>jake</span>
-                </a>
+            Skip to content
+        </a>
 
-                <!-- Desktop Navigation -->
-                <div class="hidden md:flex items-center gap-6">
-                    <!-- Features Dropdown -->
-                    <div class="relative group" id="features-dropdown">
-                        <button
-                            id="features-toggle"
-                            class="text-text-secondary hover:text-text-primary transition-colors text-sm flex items-center gap-1 cursor-pointer bg-transparent border-0 p-0"
-                        >
-                            Features
-                            <svg
-                                class="w-4 h-4 transition-transform duration-200"
-                                id="features-arrow"
-                                fill="none"
-                                stroke="currentColor"
-                                viewBox="0 0 24 24"
+        <!-- Navigation -->
+        <header
+            class="fixed top-0 inset-x-0 z-50 bg-bg-primary/80 backdrop-blur-xl border-b border-border"
+        >
+            <nav
+                aria-label="Primary"
+                class="max-w-6xl mx-auto px-5 sm:px-6 h-16 flex items-center justify-between gap-4"
+            >
+                <div class="flex items-center gap-8">
+                    <a
+                        href="/"
+                        class="flex items-center gap-2 text-lg font-semibold tracking-tight text-text-primary hover:opacity-90 transition-opacity"
+                    >
+                        <span class="text-jake-strong font-mono font-semibold">{logo}</span>
+                        <span>jake</span>
+                        <span class="hidden sm:inline-flex items-center px-1.5 py-0.5 rounded border border-border bg-bg-secondary font-mono text-[11px] font-medium text-text-muted">
+                            v0.10
+                        </span>
+                    </a>
+
+                    <!-- Desktop Links -->
+                    <div class="hidden md:flex items-center gap-1">
+                        <!-- Features Dropdown -->
+                        <div class="relative" id="features-dropdown">
+                            <button
+                                id="features-toggle"
+                                type="button"
+                                aria-expanded="false"
+                                aria-controls="features-menu"
+                                class:list={[
+                                    "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm font-medium transition-colors cursor-pointer bg-transparent border-0",
+                                    isFeaturesRoute
+                                        ? "text-text-primary bg-white/[0.06]"
+                                        : "text-text-secondary hover:text-text-primary hover:bg-white/[0.04]",
+                                ]}
                             >
-                                <path
-                                    stroke-linecap="round"
-                                    stroke-linejoin="round"
-                                    stroke-width="2"
-                                    d="M19 9l-7 7-7-7"></path>
-                            </svg>
-                        </button>
-                        <div
-                            class="absolute top-full left-0 mt-2 w-56 opacity-0 invisible transition-all duration-200 z-50"
-                            id="features-menu"
-                        >
+                                Features
+                                <ChevronDown
+                                    size={14}
+                                    id="features-arrow"
+                                    class="text-text-muted transition-transform duration-200"
+                                />
+                            </button>
+
                             <div
-                                class="bg-bg-secondary border border-border rounded-lg shadow-xl overflow-hidden"
+                                id="features-menu"
+                                role="region"
+                                aria-label="Features menu"
+                                class="absolute top-full left-0 mt-2.5 w-[460px] opacity-0 invisible translate-y-1 transition-all duration-150 z-50"
                             >
-                                <a
-                                    href="/features"
-                                    class="block px-4 py-3 text-sm text-text-secondary hover:text-text-primary hover:bg-bg-tertiary transition-colors"
-                                >
-                                    <div class="font-medium">Overview</div>
-                                    <div class="text-xs text-text-muted">
-                                        All features at a glance
+                                <div class="rounded-xl border border-border-light bg-[#101014]/95 backdrop-blur-xl shadow-2xl shadow-black/70 overflow-hidden">
+                                    <div class="p-2 grid grid-cols-2 gap-1">
+                                        {featureLinks.map((item) => {
+                                            const active = pathname === item.href;
+                                            return (
+                                                <a
+                                                    href={item.href}
+                                                    class:list={[
+                                                        "group flex items-start gap-3 p-2.5 rounded-lg transition-colors",
+                                                        active
+                                                            ? "bg-jake/10 text-text-primary"
+                                                            : "hover:bg-white/[0.05] text-text-secondary hover:text-text-primary",
+                                                    ]}
+                                                >
+                                                    <div class="mt-0.5 w-7 h-7 rounded-md border border-border bg-bg-secondary flex items-center justify-center shrink-0 text-jake group-hover:border-jake/30 transition-colors">
+                                                        <item.icon size={15} strokeWidth={1.75} />
+                                                    </div>
+                                                    <div class="min-w-0">
+                                                        <div class="text-sm font-medium text-text-primary leading-tight">
+                                                            {item.title}
+                                                        </div>
+                                                        <div class="text-xs text-text-muted mt-0.5 leading-snug">
+                                                            {item.desc}
+                                                        </div>
+                                                    </div>
+                                                </a>
+                                            );
+                                        })}
                                     </div>
-                                </a>
-                                <a
-                                    href="/features/file-targets"
-                                    class="block px-4 py-3 text-sm text-text-secondary hover:text-text-primary hover:bg-bg-tertiary transition-colors"
-                                >
-                                    <div class="font-medium">File Targets</div>
-                                    <div class="text-xs text-text-muted">
-                                        Incremental builds with caching
+                                    <div class="px-3 py-2.5 border-t border-border bg-white/[0.02] flex items-center justify-between">
+                                        <a
+                                            href="/features"
+                                            class="inline-flex items-center gap-2 text-xs font-medium text-text-secondary hover:text-text-primary transition-colors"
+                                        >
+                                            <LayoutGrid size={13} class="text-jake" />
+                                            All features & comparison matrix
+                                        </a>
+                                        <a
+                                            href="/docs/introduction"
+                                            class="inline-flex items-center gap-1 text-xs font-medium text-jake hover:text-jake-light transition-colors"
+                                        >
+                                            Docs
+                                            <ArrowUpRight size={13} />
+                                        </a>
                                     </div>
-                                </a>
-                                <a
-                                    href="/features/parallel-execution"
-                                    class="block px-4 py-3 text-sm text-text-secondary hover:text-text-primary hover:bg-bg-tertiary transition-colors"
-                                >
-                                    <div class="font-medium">
-                                        Parallel Execution
-                                    </div>
-                                    <div class="text-xs text-text-muted">
-                                        Run tasks concurrently
-                                    </div>
-                                </a>
-                                <a
-                                    href="/features/hooks"
-                                    class="block px-4 py-3 text-sm text-text-secondary hover:text-text-primary hover:bg-bg-tertiary transition-colors"
-                                >
-                                    <div class="font-medium">Hooks</div>
-                                    <div class="text-xs text-text-muted">
-                                        Setup and cleanup automation
-                                    </div>
-                                </a>
-                                <a
-                                    href="/features/imports"
-                                    class="block px-4 py-3 text-sm text-text-secondary hover:text-text-primary hover:bg-bg-tertiary transition-colors"
-                                >
-                                    <div class="font-medium">
-                                        Imports & Modules
-                                    </div>
-                                    <div class="text-xs text-text-muted">
-                                        Modular Jakefiles
-                                    </div>
-                                </a>
-                                <a
-                                    href="/features/watch-mode"
-                                    class="block px-4 py-3 text-sm text-text-secondary hover:text-text-primary hover:bg-bg-tertiary transition-colors"
-                                >
-                                    <div class="font-medium">Watch Mode</div>
-                                    <div class="text-xs text-text-muted">
-                                        Auto-rebuild on changes
-                                    </div>
-                                </a>
-                                <a
-                                    href="/features/web-ui"
-                                    class="block px-4 py-3 text-sm text-text-secondary hover:text-text-primary hover:bg-bg-tertiary transition-colors"
-                                >
-                                    <div class="font-medium">Web UI</div>
-                                    <div class="text-xs text-text-muted">
-                                        Browser-based control
-                                    </div>
-                                </a>
+                                </div>
                             </div>
                         </div>
+
+                        <a
+                            href="/docs/introduction"
+                            class="px-3 py-1.5 rounded-lg text-sm font-medium text-text-secondary hover:text-text-primary hover:bg-white/[0.04] transition-colors"
+                        >
+                            Docs
+                        </a>
+                        <a
+                            href="/guides/migrating-from-make"
+                            class="px-3 py-1.5 rounded-lg text-sm font-medium text-text-secondary hover:text-text-primary hover:bg-white/[0.04] transition-colors"
+                        >
+                            Migrate
+                        </a>
+                        <a
+                            href="/examples/benchmarking"
+                            class="px-3 py-1.5 rounded-lg text-sm font-medium text-text-secondary hover:text-text-primary hover:bg-white/[0.04] transition-colors"
+                        >
+                            Cookbook
+                        </a>
                     </div>
-                    <a
-                        href="/docs/introduction"
-                        class="text-text-secondary hover:text-text-primary transition-colors text-sm"
-                        >Docs</a
-                    >
+                </div>
+
+                <!-- Desktop Right Actions -->
+                <div class="hidden md:flex items-center gap-3">
                     <a
                         href="https://github.com/HelgeSverre/jake"
-                        class="text-text-secondary hover:text-text-primary transition-colors text-sm"
-                        >GitHub</a
+                        class="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg text-sm font-medium text-text-secondary hover:text-text-primary hover:bg-white/[0.04] transition-colors"
+                        aria-label="Jake on GitHub"
                     >
+                        <svg class="w-4 h-4" fill="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                            <path fill-rule="evenodd" d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.531 1.032 1.531 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0112 6.844c.85.004 1.705.115 2.504.337 1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0022 12.017C22 6.484 17.522 2 12 2z" clip-rule="evenodd" />
+                        </svg>
+                        <span>GitHub</span>
+                    </a>
                     <a
                         href="/docs/installation"
-                        class="bg-jake hover:bg-jake-dark text-white px-4 py-2 rounded-lg text-sm font-medium transition-colors"
+                        class="inline-flex items-center gap-1.5 bg-jake hover:bg-jake-dark text-white px-3.5 py-1.5 rounded-lg text-sm font-medium transition-colors shadow-[inset_0_1px_0_rgba(255,255,255,0.2)]"
                     >
                         Get Started
                     </a>
@@ -173,120 +239,154 @@ const logo = "{j}";
                 <!-- Mobile Menu Button -->
                 <button
                     id="mobile-menu-button"
-                    class="md:hidden p-2 text-text-secondary hover:text-text-primary transition-colors"
-                    aria-label="Toggle menu"
+                    type="button"
+                    aria-expanded="false"
+                    aria-controls="mobile-menu"
+                    class="md:hidden p-2 rounded-lg text-text-secondary hover:text-text-primary hover:bg-white/[0.05] transition-colors cursor-pointer"
+                    aria-label="Toggle navigation menu"
                 >
-                    <svg
-                        id="hamburger-icon"
-                        class="w-6 h-6"
-                        fill="none"
-                        stroke="currentColor"
-                        viewBox="0 0 24 24"
-                    >
-                        <path
-                            stroke-linecap="round"
-                            stroke-linejoin="round"
-                            stroke-width="2"
-                            d="M4 6h16M4 12h16M4 18h16"></path>
-                    </svg>
-                    <svg
-                        id="close-icon"
-                        class="w-6 h-6 hidden"
-                        fill="none"
-                        stroke="currentColor"
-                        viewBox="0 0 24 24"
-                    >
-                        <path
-                            stroke-linecap="round"
-                            stroke-linejoin="round"
-                            stroke-width="2"
-                            d="M6 18L18 6M6 6l12 12"></path>
-                    </svg>
+                    <Menu id="hamburger-icon" size={20} />
+                    <X id="close-icon" size={20} class="hidden" />
                 </button>
-            </div>
+            </nav>
 
             <!-- Mobile Menu -->
             <div
                 id="mobile-menu"
-                class="md:hidden bg-bg-primary border-t border-border overflow-y-auto overscroll-contain transition-all duration-200 ease-out"
+                class="md:hidden bg-bg-primary/95 backdrop-blur-xl border-t border-border overflow-y-auto overscroll-contain transition-all duration-200 ease-out"
                 style="max-height: 0; opacity: 0;"
+                hidden
             >
-                <div class="px-6 py-4 space-y-4">
-                    <!-- Features Section -->
-                    <div class="space-y-2">
-                        <div class="text-xs font-medium text-text-muted uppercase tracking-wider">
-                            Features
+                <div class="px-5 py-5 space-y-5">
+                    <div>
+                        <div class="eyebrow text-text-muted mb-2.5 px-2">Features</div>
+                        <div class="grid grid-cols-1 gap-1">
+                            <a
+                                href="/features"
+                                class="flex items-center gap-3 px-2 py-2 rounded-lg text-sm text-text-secondary hover:text-text-primary hover:bg-white/[0.04] transition-colors"
+                            >
+                                <LayoutGrid size={15} class="text-jake shrink-0" />
+                                <span class="font-medium text-text-primary">All Features</span>
+                            </a>
+                            {featureLinks.map((item) => (
+                                <a
+                                    href={item.href}
+                                    class="flex items-center gap-3 px-2 py-2 rounded-lg text-sm text-text-secondary hover:text-text-primary hover:bg-white/[0.04] transition-colors"
+                                >
+                                    <item.icon size={15} class="text-jake shrink-0" />
+                                    <span>{item.title}</span>
+                                </a>
+                            ))}
                         </div>
-                        <a
-                            href="/features"
-                            class="block py-2 text-text-secondary hover:text-text-primary transition-colors"
-                        >
-                            Overview
-                        </a>
-                        <a
-                            href="/features/file-targets"
-                            class="block py-2 text-text-secondary hover:text-text-primary transition-colors"
-                        >
-                            File Targets
-                        </a>
-                        <a
-                            href="/features/parallel-execution"
-                            class="block py-2 text-text-secondary hover:text-text-primary transition-colors"
-                        >
-                            Parallel Execution
-                        </a>
-                        <a
-                            href="/features/hooks"
-                            class="block py-2 text-text-secondary hover:text-text-primary transition-colors"
-                        >
-                            Hooks
-                        </a>
-                        <a
-                            href="/features/imports"
-                            class="block py-2 text-text-secondary hover:text-text-primary transition-colors"
-                        >
-                            Imports & Modules
-                        </a>
-                        <a
-                            href="/features/watch-mode"
-                            class="block py-2 text-text-secondary hover:text-text-primary transition-colors"
-                        >
-                            Watch Mode
-                        </a>
-                        <a
-                            href="/features/web-ui"
-                            class="block py-2 text-text-secondary hover:text-text-primary transition-colors"
-                        >
-                            Web UI
-                        </a>
                     </div>
 
-                    <div class="border-t border-border pt-4 space-y-2">
+                    <div class="border-t border-border pt-4 grid grid-cols-2 gap-1">
                         <a
                             href="/docs/introduction"
-                            class="block py-2 text-text-secondary hover:text-text-primary transition-colors"
+                            class="px-2 py-2 rounded-lg text-sm text-text-secondary hover:text-text-primary hover:bg-white/[0.04]"
                         >
-                            Docs
+                            Documentation
+                        </a>
+                        <a
+                            href="/guides/migrating-from-make"
+                            class="px-2 py-2 rounded-lg text-sm text-text-secondary hover:text-text-primary hover:bg-white/[0.04]"
+                        >
+                            Migration Guides
+                        </a>
+                        <a
+                            href="/examples/benchmarking"
+                            class="px-2 py-2 rounded-lg text-sm text-text-secondary hover:text-text-primary hover:bg-white/[0.04]"
+                        >
+                            Cookbook
                         </a>
                         <a
                             href="https://github.com/HelgeSverre/jake"
-                            class="block py-2 text-text-secondary hover:text-text-primary transition-colors"
+                            class="px-2 py-2 rounded-lg text-sm text-text-secondary hover:text-text-primary hover:bg-white/[0.04]"
                         >
                             GitHub
                         </a>
                     </div>
 
-                    <div class="pt-2">
+                    <div class="pt-1">
                         <a
                             href="/docs/installation"
-                            class="block w-full text-center bg-jake hover:bg-jake-dark text-white px-4 py-3 rounded-lg text-sm font-medium transition-colors"
+                            class="block w-full text-center bg-jake hover:bg-jake-dark text-white px-4 py-2.5 rounded-lg text-sm font-medium transition-colors"
                         >
                             Get Started
                         </a>
                     </div>
                 </div>
             </div>
-        </nav>
+        </header>
+
+        <main id="main-content">
+            <slot />
+        </main>
+
+        <!-- Footer -->
+        <footer class="border-t border-border bg-[#070709]">
+            <div class="max-w-6xl mx-auto px-5 sm:px-6 py-16">
+                <div class="grid grid-cols-2 md:grid-cols-12 gap-10 pb-12 border-b border-border">
+                    <div class="col-span-2 md:col-span-4 space-y-4">
+                        <a href="/" class="inline-flex items-center gap-2 text-lg font-semibold tracking-tight">
+                            <span class="text-jake-strong font-mono">{logo}</span>
+                            <span>jake</span>
+                        </a>
+                        <p class="text-sm text-text-secondary leading-relaxed max-w-xs">
+                            Modern command running written in Zig. SHA-256 file targets, clean syntax, parallel execution, and zero runtime dependencies.
+                        </p>
+                        <div class="inline-flex items-center gap-2 text-xs font-mono text-text-muted">
+                            <span>MIT License</span>
+                            <span>·</span>
+                            <a href="https://github.com/HelgeSverre/jake/releases" class="hover:text-text-primary transition-colors">
+                                v0.10.0
+                            </a>
+                        </div>
+                    </div>
+
+                    <div class="md:col-span-3 space-y-3">
+                        <div class="eyebrow text-text-muted">Features</div>
+                        <ul class="space-y-2 text-sm text-text-secondary">
+                            <li><a href="/features" class="hover:text-text-primary transition-colors">Overview</a></li>
+                            <li><a href="/features/file-targets" class="hover:text-text-primary transition-colors">File Targets</a></li>
+                            <li><a href="/features/parallel-execution" class="hover:text-text-primary transition-colors">Parallel Execution</a></li>
+                            <li><a href="/features/hooks" class="hover:text-text-primary transition-colors">Hooks</a></li>
+                            <li><a href="/features/imports" class="hover:text-text-primary transition-colors">Imports & Modules</a></li>
+                            <li><a href="/features/watch-mode" class="hover:text-text-primary transition-colors">Watch Mode</a></li>
+                            <li><a href="/features/web-ui" class="hover:text-text-primary transition-colors">Web UI</a></li>
+                        </ul>
+                    </div>
+
+                    <div class="md:col-span-3 space-y-3">
+                        <div class="eyebrow text-text-muted">Documentation</div>
+                        <ul class="space-y-2 text-sm text-text-secondary">
+                            <li><a href="/docs/introduction" class="hover:text-text-primary transition-colors">Introduction</a></li>
+                            <li><a href="/docs/installation" class="hover:text-text-primary transition-colors">Installation</a></li>
+                            <li><a href="/docs/quick-start" class="hover:text-text-primary transition-colors">Quick Start</a></li>
+                            <li><a href="/reference/cli" class="hover:text-text-primary transition-colors">CLI Reference</a></li>
+                            <li><a href="/reference/directives" class="hover:text-text-primary transition-colors">Directives</a></li>
+                            <li><a href="/guides/migrating-from-make" class="hover:text-text-primary transition-colors">Migrating from Make</a></li>
+                            <li><a href="/guides/migrating-from-just" class="hover:text-text-primary transition-colors">Migrating from Just</a></li>
+                        </ul>
+                    </div>
+
+                    <div class="md:col-span-2 space-y-3">
+                        <div class="eyebrow text-text-muted">Project</div>
+                        <ul class="space-y-2 text-sm text-text-secondary">
+                            <li><a href="https://github.com/HelgeSverre/jake" class="hover:text-text-primary transition-colors">GitHub</a></li>
+                            <li><a href="https://github.com/HelgeSverre/jake/releases" class="hover:text-text-primary transition-colors">Releases</a></li>
+                            <li><a href="https://github.com/HelgeSverre/jake/issues" class="hover:text-text-primary transition-colors">Issues</a></li>
+                            <li><a href="/brand" class="hover:text-text-primary transition-colors">Brand</a></li>
+                        </ul>
+                    </div>
+                </div>
+
+                <div class="pt-6 flex flex-col sm:flex-row justify-between items-center gap-3 text-xs text-text-muted">
+                    <p>Built with Zig · Inspired by Make &amp; Just</p>
+                    <p class="font-mono">jakefile.dev</p>
+                </div>
+            </div>
+        </footer>
 
         <script>
             // Mobile menu toggle
@@ -298,40 +398,41 @@ const logo = "{j}";
             if (mobileMenuButton && mobileMenu && hamburgerIcon && closeIcon) {
                 let mobileMenuOpen = false;
 
-                const openMenu = () => {
-                    mobileMenu.style.maxHeight = `min(${mobileMenu.scrollHeight}px, calc(100dvh - 4rem))`;
-                    mobileMenu.style.opacity = "1";
-                    hamburgerIcon.classList.add("hidden");
-                    closeIcon.classList.remove("hidden");
-                };
-
-                const closeMenu = () => {
-                    mobileMenu.style.maxHeight = "0";
-                    mobileMenu.style.opacity = "0";
-                    hamburgerIcon.classList.remove("hidden");
-                    closeIcon.classList.add("hidden");
-                };
-
-                mobileMenuButton.addEventListener("click", () => {
-                    mobileMenuOpen = !mobileMenuOpen;
-                    if (mobileMenuOpen) {
-                        openMenu();
+                const setMobileMenu = (open: boolean) => {
+                    mobileMenuOpen = open;
+                    mobileMenuButton.setAttribute("aria-expanded", String(open));
+                    if (open) {
+                        mobileMenu.hidden = false;
+                        requestAnimationFrame(() => {
+                            mobileMenu.style.maxHeight = `min(${mobileMenu.scrollHeight}px, calc(100dvh - 4rem))`;
+                            mobileMenu.style.opacity = "1";
+                        });
+                        hamburgerIcon.classList.add("hidden");
+                        closeIcon.classList.remove("hidden");
                     } else {
-                        closeMenu();
+                        mobileMenu.style.maxHeight = "0";
+                        mobileMenu.style.opacity = "0";
+                        hamburgerIcon.classList.remove("hidden");
+                        closeIcon.classList.add("hidden");
+                        window.setTimeout(() => {
+                            if (!mobileMenuOpen) mobileMenu.hidden = true;
+                        }, 210);
                     }
-                });
+                };
 
-                // Close mobile menu when clicking a link
-                const mobileLinks = mobileMenu.querySelectorAll("a");
-                mobileLinks.forEach((link) => {
-                    link.addEventListener("click", () => {
-                        mobileMenuOpen = false;
-                        closeMenu();
-                    });
+                mobileMenuButton.addEventListener("click", () => setMobileMenu(!mobileMenuOpen));
+                mobileMenu.querySelectorAll("a").forEach((link) => {
+                    link.addEventListener("click", () => setMobileMenu(false));
+                });
+                document.addEventListener("keydown", (e) => {
+                    if (e.key === "Escape" && mobileMenuOpen) {
+                        setMobileMenu(false);
+                        mobileMenuButton.focus();
+                    }
                 });
             }
 
-            // Desktop features dropdown toggle
+            // Desktop features dropdown
             const dropdown = document.getElementById("features-dropdown");
             const toggle = document.getElementById("features-toggle");
             const menu = document.getElementById("features-menu");
@@ -340,88 +441,42 @@ const logo = "{j}";
             if (dropdown && toggle && menu) {
                 let isOpen = false;
 
+                const setOpen = (open: boolean) => {
+                    isOpen = open;
+                    toggle.setAttribute("aria-expanded", String(open));
+                    if (open) {
+                        menu.classList.remove("opacity-0", "invisible", "translate-y-1");
+                        menu.classList.add("opacity-100", "visible", "translate-y-0");
+                        if (arrow) arrow.style.transform = "rotate(180deg)";
+                    } else {
+                        menu.classList.add("opacity-0", "invisible", "translate-y-1");
+                        menu.classList.remove("opacity-100", "visible", "translate-y-0");
+                        if (arrow) arrow.style.transform = "rotate(0deg)";
+                    }
+                };
+
                 toggle.addEventListener("click", (e) => {
                     e.preventDefault();
-                    isOpen = !isOpen;
-
-                    if (isOpen) {
-                        menu.classList.remove("opacity-0", "invisible");
-                        menu.classList.add("opacity-100", "visible");
-                        arrow.style.transform = "rotate(180deg)";
-                    } else {
-                        menu.classList.add("opacity-0", "invisible");
-                        menu.classList.remove("opacity-100", "visible");
-                        arrow.style.transform = "rotate(0deg)";
-                    }
+                    setOpen(!isOpen);
                 });
 
                 document.addEventListener("click", (e) => {
-                    if (isOpen && !dropdown.contains(e.target)) {
-                        isOpen = false;
-                        menu.classList.add("opacity-0", "invisible");
-                        menu.classList.remove("opacity-100", "visible");
-                        arrow.style.transform = "rotate(0deg)";
+                    if (isOpen && e.target instanceof Node && !dropdown.contains(e.target)) {
+                        setOpen(false);
                     }
                 });
 
-                const menuLinks = menu.querySelectorAll("a");
-                menuLinks.forEach((link) => {
-                    link.addEventListener("click", () => {
-                        isOpen = false;
-                        menu.classList.add("opacity-0", "invisible");
-                        menu.classList.remove("opacity-100", "visible");
-                        arrow.style.transform = "rotate(0deg)";
-                    });
+                document.addEventListener("keydown", (e) => {
+                    if (e.key === "Escape" && isOpen) {
+                        setOpen(false);
+                        toggle.focus();
+                    }
+                });
+
+                menu.querySelectorAll("a").forEach((link) => {
+                    link.addEventListener("click", () => setOpen(false));
                 });
             }
         </script>
-
-        <slot />
-
-        <!-- Footer -->
-        <footer class="py-12 border-t border-border">
-            <div class="max-w-6xl mx-auto px-6">
-                <div
-                    class="flex flex-col md:flex-row justify-between items-center gap-6"
-                >
-                    <div class="flex flex-wrap justify-center items-center gap-2">
-                        <span
-                            class="text-jake font-mono text-xl"
-                            style="font-family: 'Fira Code', monospace;"
-                            >{logo}</span
-                        >
-                        <span class="text-text-secondary">jake</span>
-                        <span class="text-text-muted text-sm"
-                            >· Modern command running</span
-                        >
-                    </div>
-                    <div
-                        class="flex items-center gap-6 text-sm text-text-secondary"
-                    >
-                        <a
-                            href="/docs/introduction"
-                            class="hover:text-text-primary transition-colors"
-                            >Docs</a
-                        >
-                        <a
-                            href="https://github.com/HelgeSverre/jake"
-                            class="hover:text-text-primary transition-colors"
-                            >GitHub</a
-                        >
-                        <a
-                            href="https://github.com/HelgeSverre/jake/issues"
-                            class="hover:text-text-primary transition-colors"
-                            >Issues</a
-                        >
-                        <a
-                            href="/brand"
-                            class="hover:text-text-primary transition-colors"
-                            >Brand</a
-                        >
-                        <span class="text-text-muted">MIT License</span>
-                    </div>
-                </div>
-            </div>
-        </footer>
     </body>
 </html>

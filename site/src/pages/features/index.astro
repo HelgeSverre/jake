@@ -1,219 +1,390 @@
 ---
-import BaseLayout from '../../layouts/BaseLayout.astro';
-import { Package, Zap, Anchor, FolderInput, RefreshCw, Monitor, ArrowRight } from 'lucide-astro';
+import BaseLayout from "../../layouts/BaseLayout.astro";
+import InstallBar from "../../components/InstallBar.astro";
+import {
+    Package,
+    Zap,
+    Anchor,
+    FolderInput,
+    RefreshCw,
+    Monitor,
+    ArrowRight,
+    Check,
+    Minus,
+} from "lucide-astro";
 
 const features = [
-  {
-    icon: Package,
-    slug: 'file-targets',
-    title: 'File Targets',
-    tagline: 'Skip unnecessary rebuilds',
-    description: 'Track file modifications and only rebuild when sources change. Chain builds together for multi-stage pipelines that skip work automatically.',
-    benefits: ['Glob patterns like src/**/*.ts', 'Chained file dependencies', 'Automatic up-to-date detection'],
-  },
-  {
-    icon: Zap,
-    slug: 'parallel-execution',
-    title: 'Parallel Execution',
-    tagline: 'Build faster with -j',
-    description: 'Run independent tasks simultaneously. Jake analyzes your dependency graph and parallelizes safely—no race conditions.',
-    benefits: ['Automatic dependency analysis', 'Configurable worker count', 'Safe parallel builds'],
-  },
-  {
-    icon: Anchor,
-    slug: 'hooks',
-    title: 'Hooks',
-    tagline: 'Setup and cleanup, automated',
-    description: 'Pre/post hooks run before and after tasks. Post-hooks always run—even on failure—perfect for cleanup.',
-    benefits: ['Global and per-task hooks', 'Error hooks for notifications', 'Guaranteed cleanup'],
-  },
-  {
-    icon: FolderInput,
-    slug: 'imports',
-    title: 'Imports & Modules',
-    tagline: 'Organize at scale',
-    description: 'Split your Jakefile across multiple files with namespaced imports. Essential for monorepos and team collaboration.',
-    benefits: ['Namespaced imports', 'Scoped variables', 'Monorepo patterns'],
-  },
-  {
-    icon: RefreshCw,
-    slug: 'watch-mode',
-    title: 'Watch Mode',
-    tagline: 'Iterate faster',
-    description: 'Automatically re-run tasks when files change. Built-in file watching with conditional behavior during development.',
-    benefits: ['Automatic file detection', 'Custom watch patterns', 'Conditional watch logic'],
-  },
-  {
-    icon: Monitor,
-    slug: 'web-ui',
-    title: 'Web UI',
-    tagline: 'Browser-based control',
-    description: 'Run tasks from a dark-themed browser interface with real-time streaming output, recipe discovery, and keyboard navigation.',
-    benefits: ['Visual recipe browser', 'Live output streaming', 'Keyboard shortcuts'],
-  },
+    {
+        num: "01",
+        icon: Package,
+        slug: "file-targets",
+        title: "File Targets",
+        tagline: "SHA-256 incremental builds",
+        description:
+            "Hash matched input files with SHA-256 and skip up-to-date targets automatically. Chain file targets into multi-stage pipelines.",
+        snippet: `file dist/app.js: src/**/*.ts`,
+        benefits: [
+            "Native recursive globs (src/**/*.ts)",
+            "Content hashing beats timestamp drift",
+            "Works identically in -j and @rooted imports",
+        ],
+    },
+    {
+        num: "02",
+        icon: Zap,
+        slug: "parallel-execution",
+        title: "Parallel Execution",
+        tagline: "Graph-scheduled worker pool",
+        description:
+            "Run independent recipes across CPU cores with -j. Jake resolves the dependency graph first so ordering guarantees never break.",
+        snippet: `jake -j4 all`,
+        benefits: [
+            "Automatic topological scheduling",
+            "Configurable concurrency (-j or -jN)",
+            "Zero manual thread or PID plumbing",
+        ],
+    },
+    {
+        num: "03",
+        icon: Anchor,
+        slug: "hooks",
+        title: "Hooks",
+        tagline: "Guaranteed lifecycle automation",
+        description:
+            "Attach @pre, @post, @before, @after, and targeted @on_error hooks. Post-hooks always run—even when commands fail.",
+        snippet: `@on_error deploy: ./rollback.sh`,
+        benefits: [
+            "Guaranteed cleanup after failures",
+            "Global, targeted, and per-task hooks",
+            "Recipe-scoped & targeted @on_error",
+        ],
+    },
+    {
+        num: "04",
+        icon: FolderInput,
+        slug: "imports",
+        title: "Imports & Modules",
+        tagline: "Scale cleanly across workspaces",
+        description:
+            "Split large Jakefiles into namespaced modules and compose independent sub-projects with @rooted directory semantics.",
+        snippet: `@import "api/Jakefile" as api rooted`,
+        benefits: [
+            "Namespaced recipes, aliases & hooks",
+            "@rooted keeps sub-project paths local",
+            "Diamond-safe & circular-checked",
+        ],
+    },
+    {
+        num: "05",
+        icon: RefreshCw,
+        slug: "watch-mode",
+        title: "Watch Mode",
+        tagline: "Fast local feedback loops",
+        description:
+            "Re-run tasks automatically when inputs change, auto-reload edited Jakefiles, and skip slow steps with is_watching().",
+        snippet: `jake -w "src/**/*.ts" test`,
+        benefits: [
+            "Debounced change detection",
+            "Live Jakefile & import reload",
+            "Conditional dev paths via is_watching()",
+        ],
+    },
+    {
+        num: "06",
+        icon: Monitor,
+        slug: "web-ui",
+        title: "Web UI",
+        tagline: "Localhost browser dashboard",
+        description:
+            "Browse recipes, stream real-time WebSocket logs, enter parameters, and approve @confirm prompts from a local browser UI.",
+        snippet: `jake --web --port 8420`,
+        benefits: [
+            "Real-time WebSocket log streaming",
+            "Keyboard-first (j/k, Ctrl+K, Enter)",
+            "Hardened to 127.0.0.1 loopback",
+        ],
+    },
+];
+
+type Support = "yes" | "no" | "partial";
+
+const comparisonRows: Array<{
+    feature: string;
+    detail: string;
+    make: Support;
+    just: Support;
+    jake: Support;
+}> = [
+    {
+        feature: "File-based dependencies",
+        detail: "SHA-256 content hashes in Jake vs mtimes in Make",
+        make: "yes",
+        just: "no",
+        jake: "yes",
+    },
+    {
+        feature: "Clean, readable syntax",
+        detail: "Spaces or tabs, no .PHONY or $@/$<",
+        make: "no",
+        just: "yes",
+        jake: "yes",
+    },
+    {
+        feature: "Parallel execution",
+        detail: "Topological thread-pool scheduling via -j",
+        make: "yes",
+        just: "no",
+        jake: "yes",
+    },
+    {
+        feature: "Native recursive globs",
+        detail: "src/**/*.ts without $(wildcard ...)",
+        make: "no",
+        just: "no",
+        jake: "yes",
+    },
+    {
+        feature: "Namespaced & rooted imports",
+        detail: "@import ... as ns rooted for monorepos",
+        make: "partial",
+        just: "yes",
+        jake: "yes",
+    },
+    {
+        feature: "Pre / post / error hooks",
+        detail: "Guaranteed @post cleanup even on failure",
+        make: "no",
+        just: "no",
+        jake: "yes",
+    },
+    {
+        feature: "Built-in watch mode",
+        detail: "Auto-rebuild & live Jakefile reload with -w",
+        make: "no",
+        just: "no",
+        jake: "yes",
+    },
+    {
+        feature: ".env loading & validation",
+        detail: "@dotenv, @export, @needs, and @require",
+        make: "no",
+        just: "yes",
+        jake: "yes",
+    },
+    {
+        feature: "Built-in Web UI",
+        detail: "Local dashboard with WebSocket log streaming",
+        make: "no",
+        just: "no",
+        jake: "yes",
+    },
+    {
+        feature: "Make & Just interop",
+        detail: "Discover & run make.* and just.* via --external",
+        make: "no",
+        just: "no",
+        jake: "yes",
+    },
 ];
 ---
 
-<BaseLayout title="Features - Jake">
-  <!-- Hero -->
-  <section class="relative pt-32 pb-20 bg-grid bg-radial overflow-hidden">
-    <div class="max-w-6xl mx-auto px-6">
-      <div class="text-center max-w-3xl mx-auto">
-        <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full border border-border bg-bg-secondary text-sm text-text-secondary mb-8">
-          <span class="w-2 h-2 rounded-full bg-jake animate-pulse"></span>
-          The best of Make and Just, combined
-        </div>
+<BaseLayout title="Features — Jake">
+    <!-- Hero -->
+    <section class="hero-backdrop pt-28 pb-16 sm:pt-36 sm:pb-20 border-b border-border">
+        <div class="max-w-6xl mx-auto px-5 sm:px-6">
+            <div class="max-w-3xl mx-auto text-center space-y-6">
+                <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full border border-jake/30 bg-jake/10 eyebrow text-jake-light">
+                    Feature Overview
+                </div>
 
-        <h1 class="text-5xl lg:text-6xl font-bold mb-6">
-          Powerful <span class="text-gradient">features</span><br/>for modern builds
-        </h1>
+                <h1 class="display-hero font-bold text-text-primary">
+                    Powerful <span class="text-gradient">features</span><br />for modern builds.
+                </h1>
 
-        <p class="text-xl text-text-secondary leading-relaxed">
-          Jake combines Make's file dependency tracking with Just's clean syntax,
-          plus unique capabilities you won't find anywhere else.
-        </p>
-      </div>
-    </div>
-  </section>
+                <p class="text-lg sm:text-xl text-text-secondary leading-relaxed max-w-2xl mx-auto">
+                    Jake pairs Make's incremental dependency graph with Just's readable syntax—then adds hooks, watch mode, rooted modules, and a built-in Web UI in one native Zig binary.
+                </p>
 
-  <!-- Comparison Table -->
-  <section class="py-16 border-t border-border">
-    <div class="max-w-4xl mx-auto px-6">
-      <div class="bg-bg-card border border-border rounded-xl overflow-hidden">
-        <div class="px-6 py-4 border-b border-border">
-          <h2 class="text-lg font-semibold">Feature Comparison</h2>
-        </div>
-        <div class="overflow-x-auto">
-          <table class="w-full text-sm">
-            <thead>
-              <tr class="border-b border-border bg-bg-secondary">
-                <th class="text-left px-6 py-3 font-medium text-text-secondary">Feature</th>
-                <th class="text-center px-6 py-3 font-medium text-text-secondary">Make</th>
-                <th class="text-center px-6 py-3 font-medium text-text-secondary">Just</th>
-                <th class="text-center px-6 py-3 font-medium text-jake">Jake</th>
-              </tr>
-            </thead>
-            <tbody class="divide-y divide-zinc-800">
-              <tr>
-                <td class="px-6 py-3">File-based dependencies</td>
-                <td class="px-6 py-3 text-center text-green-500">Yes</td>
-                <td class="px-6 py-3 text-center text-text-muted">No</td>
-                <td class="px-6 py-3 text-center text-green-500">Yes</td>
-              </tr>
-              <tr>
-                <td class="px-6 py-3">Clean, readable syntax</td>
-                <td class="px-6 py-3 text-center text-text-muted">No</td>
-                <td class="px-6 py-3 text-center text-green-500">Yes</td>
-                <td class="px-6 py-3 text-center text-green-500">Yes</td>
-              </tr>
-              <tr>
-                <td class="px-6 py-3">Parallel execution</td>
-                <td class="px-6 py-3 text-center text-green-500">Yes</td>
-                <td class="px-6 py-3 text-center text-text-muted">No</td>
-                <td class="px-6 py-3 text-center text-green-500">Yes</td>
-              </tr>
-              <tr>
-                <td class="px-6 py-3">Glob patterns</td>
-                <td class="px-6 py-3 text-center text-text-muted">No</td>
-                <td class="px-6 py-3 text-center text-text-muted">No</td>
-                <td class="px-6 py-3 text-center text-green-500">Yes</td>
-              </tr>
-              <tr>
-                <td class="px-6 py-3">Import system</td>
-                <td class="px-6 py-3 text-center text-text-muted">Limited</td>
-                <td class="px-6 py-3 text-center text-green-500">Yes</td>
-                <td class="px-6 py-3 text-center text-green-500">Yes</td>
-              </tr>
-              <tr>
-                <td class="px-6 py-3">Pre/post hooks</td>
-                <td class="px-6 py-3 text-center text-text-muted">No</td>
-                <td class="px-6 py-3 text-center text-text-muted">No</td>
-                <td class="px-6 py-3 text-center text-green-500">Yes</td>
-              </tr>
-              <tr>
-                <td class="px-6 py-3">Watch mode</td>
-                <td class="px-6 py-3 text-center text-text-muted">No</td>
-                <td class="px-6 py-3 text-center text-text-muted">No</td>
-                <td class="px-6 py-3 text-center text-green-500">Yes</td>
-              </tr>
-              <tr>
-                <td class="px-6 py-3">.env loading</td>
-                <td class="px-6 py-3 text-center text-text-muted">No</td>
-                <td class="px-6 py-3 text-center text-green-500">Yes</td>
-                <td class="px-6 py-3 text-center text-green-500">Yes</td>
-              </tr>
-              <tr>
-                <td class="px-6 py-3">Web UI</td>
-                <td class="px-6 py-3 text-center text-text-muted">No</td>
-                <td class="px-6 py-3 text-center text-text-muted">No</td>
-                <td class="px-6 py-3 text-center text-green-500">Yes</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      </div>
-    </div>
-  </section>
-
-  <!-- Feature Cards -->
-  <section class="py-20 border-t border-border bg-bg-secondary">
-    <div class="max-w-6xl mx-auto px-6">
-      <div class="text-center mb-16">
-        <h2 class="text-3xl font-bold mb-4">Explore Features</h2>
-        <p class="text-text-secondary text-lg">Deep dive into what makes Jake different</p>
-      </div>
-
-      <div class="grid md:grid-cols-2 lg:grid-cols-3 gap-6">
-        {features.map((feature) => (
-          <a href={`/features/${feature.slug}`} class="group bg-bg-card border border-border rounded-xl p-6 hover-lift transition-all hover:border-jake/30">
-            <div class="mb-4 text-jake">
-              <feature.icon size={32} strokeWidth={1.5} />
+                <!-- Quick Jump Pills -->
+                <div class="pt-3 flex flex-wrap justify-center gap-2">
+                    {features.map((f) => (
+                        <a
+                            href={`/features/${f.slug}`}
+                            class="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border border-border bg-bg-secondary/80 hover:border-jake/40 hover:text-text-primary text-xs font-medium text-text-secondary transition-colors"
+                        >
+                            <f.icon size={13} class="text-jake" />
+                            <span>{f.title}</span>
+                        </a>
+                    ))}
+                </div>
             </div>
-            <h3 class="text-xl font-semibold mb-1 group-hover:text-jake transition-colors">{feature.title}</h3>
-            <p class="text-sm text-jake mb-3">{feature.tagline}</p>
-            <p class="text-text-secondary text-sm leading-relaxed mb-4">{feature.description}</p>
-            <ul class="space-y-1 mb-4">
-              {feature.benefits.map((benefit) => (
-                <li class="text-sm text-text-muted flex items-center gap-2">
-                  <span class="w-1 h-1 rounded-full bg-jake"></span>
-                  {benefit}
-                </li>
-              ))}
-            </ul>
-            <div class="flex items-center gap-2 text-jake text-sm font-medium group-hover:gap-3 transition-all">
-              Learn more
-              <ArrowRight size={16} />
+        </div>
+    </section>
+
+    <!-- Feature Cards Grid -->
+    <section class="py-20 sm:py-24">
+        <div class="max-w-6xl mx-auto px-5 sm:px-6">
+            <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-12">
+                <div class="space-y-2">
+                    <div class="eyebrow text-jake">Deep Dives</div>
+                    <h2 class="display-section font-bold text-text-primary">Explore every capability</h2>
+                </div>
+                <p class="text-sm text-text-secondary max-w-sm">
+                    Select any feature to see real Jakefiles, terminal output, and comparisons.
+                </p>
             </div>
-          </a>
-        ))}
-      </div>
-    </div>
-  </section>
 
-  <!-- CTA -->
-  <section class="py-20 border-t border-border">
-    <div class="max-w-3xl mx-auto px-6 text-center">
-      <h2 class="text-3xl font-bold mb-4">Ready to try Jake?</h2>
-      <p class="text-text-secondary text-lg mb-8">Get started in seconds with a single command.</p>
+            <div class="feature-cards-grid">
+                {features.map((feature) => (
+                    <a
+                        href={`/features/${feature.slug}`}
+                        class="group surface-card card-interactive rounded-2xl p-6 flex flex-col justify-between gap-5"
+                    >
+                        <div class="space-y-4">
+                            <div class="flex items-center justify-between">
+                                <span class="w-10 h-10 rounded-xl border border-jake/30 bg-jake/10 flex items-center justify-center text-jake">
+                                    <feature.icon size={20} strokeWidth={1.75} />
+                                </span>
+                                <span class="font-mono text-xs text-text-muted">{feature.num}</span>
+                            </div>
 
-      <div class="bg-bg-code border border-border rounded-xl p-6 mb-8 max-w-xl mx-auto">
-        <code class="text-lg">
-          <span class="text-text-muted">$</span>
-          <span class="text-text-secondary"> curl -fsSL</span>
-          <span class="text-jake"> jakefile.dev/install.sh</span>
-          <span class="text-text-secondary"> | sh</span>
-        </code>
-      </div>
+                            <div>
+                                <h3 class="text-xl font-semibold text-text-primary group-hover:text-jake-light transition-colors">
+                                    {feature.title}
+                                </h3>
+                                <p class="text-xs font-mono text-jake mt-1">{feature.tagline}</p>
+                            </div>
 
-      <div class="flex flex-wrap justify-center gap-4">
-        <a href="/docs/introduction" class="inline-flex items-center gap-2 bg-jake hover:bg-jake-dark text-white px-6 py-3 rounded-lg font-medium transition-all hover:scale-105">
-          Read the Docs
-          <ArrowRight size={18} />
-        </a>
-        <a href="https://github.com/HelgeSverre/jake" class="inline-flex items-center gap-2 border border-border hover:border-jake/50 px-6 py-3 rounded-lg font-medium transition-colors">
-          View on GitHub
-        </a>
-      </div>
-    </div>
-  </section>
+                            <p class="text-sm text-text-secondary leading-relaxed">
+                                {feature.description}
+                            </p>
+
+                            <div class="rounded-lg border border-border bg-bg-code px-3 py-2 font-mono text-xs text-text-secondary truncate">
+                                {feature.snippet}
+                            </div>
+
+                            <ul class="space-y-2 pt-1">
+                                {feature.benefits.map((benefit) => (
+                                    <li class="text-xs text-text-muted flex items-start gap-2">
+                                        <Check size={13} class="text-emerald-400 shrink-0 mt-0.5" />
+                                        <span>{benefit}</span>
+                                    </li>
+                                ))}
+                            </ul>
+                        </div>
+
+                        <div class="pt-4 border-t border-border flex items-center justify-between text-sm font-medium text-text-secondary group-hover:text-jake-light transition-colors">
+                            <span>Explore {feature.title}</span>
+                            <ArrowRight size={15} class="transition-transform group-hover:translate-x-0.5" />
+                        </div>
+                    </a>
+                ))}
+            </div>
+        </div>
+    </section>
+
+    <!-- Feature Comparison Matrix -->
+    <section class="py-20 sm:py-24 border-t border-border bg-bg-secondary/50">
+        <div class="max-w-4xl mx-auto px-5 sm:px-6">
+            <div class="text-center max-w-2xl mx-auto mb-12 space-y-3">
+                <div class="eyebrow text-jake">How Jake Compares</div>
+                <h2 class="display-section font-bold text-text-primary">Make vs Just vs Jake</h2>
+                <p class="text-text-secondary">
+                    Everything you rely on from both tools—plus modern primitives built in.
+                </p>
+            </div>
+
+            <div class="surface-card top-hairline rounded-2xl overflow-hidden">
+                <div class="overflow-x-auto">
+                    <table class="w-full text-sm border-collapse">
+                        <thead>
+                            <tr class="border-b border-border bg-white/[0.02]">
+                                <th class="text-left px-6 py-4 font-semibold text-text-primary">Capability</th>
+                                <th class="text-center px-5 py-4 font-mono text-xs uppercase tracking-wider text-text-muted">Make</th>
+                                <th class="text-center px-5 py-4 font-mono text-xs uppercase tracking-wider text-text-muted">Just</th>
+                                <th class="text-center px-5 py-4 font-mono text-xs uppercase tracking-wider text-jake-light bg-jake/5 border-l border-jake/20">
+                                    Jake
+                                </th>
+                            </tr>
+                        </thead>
+                        <tbody class="divide-y divide-white/[0.06]">
+                            {comparisonRows.map((row) => (
+                                <tr class="hover:bg-white/[0.015] transition-colors">
+                                    <td class="px-6 py-4">
+                                        <div class="font-medium text-text-primary">{row.feature}</div>
+                                        <div class="text-xs text-text-muted mt-0.5">{row.detail}</div>
+                                    </td>
+                                    <td class="px-5 py-4 text-center">
+                                        {row.make === "yes" && (
+                                            <span class="inline-flex items-center justify-center w-6 h-6 rounded-full bg-emerald-500/10 text-emerald-400" aria-label="Yes">
+                                                <Check size={14} />
+                                            </span>
+                                        )}
+                                        {row.make === "no" && (
+                                            <span class="inline-flex items-center justify-center w-6 h-6 text-text-muted/60" aria-label="No">
+                                                <Minus size={14} />
+                                            </span>
+                                        )}
+                                        {row.make === "partial" && (
+                                            <span class="font-mono text-xs text-text-muted">Limited</span>
+                                        )}
+                                    </td>
+                                    <td class="px-5 py-4 text-center">
+                                        {row.just === "yes" && (
+                                            <span class="inline-flex items-center justify-center w-6 h-6 rounded-full bg-emerald-500/10 text-emerald-400" aria-label="Yes">
+                                                <Check size={14} />
+                                            </span>
+                                        )}
+                                        {row.just === "no" && (
+                                            <span class="inline-flex items-center justify-center w-6 h-6 text-text-muted/60" aria-label="No">
+                                                <Minus size={14} />
+                                            </span>
+                                        )}
+                                        {row.just === "partial" && (
+                                            <span class="font-mono text-xs text-text-muted">Limited</span>
+                                        )}
+                                    </td>
+                                    <td class="px-5 py-4 text-center bg-jake/5 border-l border-jake/20">
+                                        <span class="inline-flex items-center justify-center w-6 h-6 rounded-full bg-jake/15 text-jake-light" aria-label="Yes">
+                                            <Check size={14} strokeWidth={2.5} />
+                                        </span>
+                                    </td>
+                                </tr>
+                            ))}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <!-- Closing CTA -->
+    <section class="py-24 border-t border-border zenith-glow">
+        <div class="max-w-3xl mx-auto px-5 sm:px-6 text-center space-y-8">
+            <div class="space-y-3">
+                <h2 class="display-section font-bold text-text-primary">Ready to try Jake?</h2>
+                <p class="text-lg text-text-secondary">
+                    Install once and run alongside your existing Makefile or Justfile.
+                </p>
+            </div>
+
+            <InstallBar compact={true} idPrefix="features-install" />
+
+            <div class="flex flex-wrap justify-center gap-3">
+                <a
+                    href="/docs/introduction"
+                    class="inline-flex items-center gap-2 bg-jake hover:bg-jake-dark text-white px-6 py-3 rounded-lg text-sm font-semibold transition-colors glow"
+                >
+                    Read the Docs
+                    <ArrowRight size={16} />
+                </a>
+                <a
+                    href="/guides/migrating-from-make"
+                    class="inline-flex items-center gap-2 border border-border-light bg-bg-secondary hover:bg-bg-tertiary text-text-primary px-6 py-3 rounded-lg text-sm font-medium transition-colors"
+                >
+                    Migration Guides
+                </a>
+            </div>
+        </div>
+    </section>
 </BaseLayout>

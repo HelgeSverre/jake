@@ -1,0 +1,151 @@
+---
+import { Copy, Check } from "lucide-astro";
+
+interface Props {
+    compact?: boolean;
+    idPrefix?: string;
+}
+
+const { compact = false, idPrefix = "install" } = Astro.props;
+
+const methods = [
+    {
+        id: "brew",
+        label: "Homebrew",
+        cmd: "brew install helgesverre/tap/jake",
+        prefix: "$",
+        note: "macOS & Linux",
+    },
+    {
+        id: "curl",
+        label: "Shell",
+        cmd: "curl -fsSL https://jakefile.dev/install.sh | sh",
+        prefix: "$",
+        note: "macOS & Linux",
+    },
+    {
+        id: "source",
+        label: "Zig Source",
+        cmd: "git clone https://github.com/HelgeSverre/jake.git && cd jake && zig build -Doptimize=ReleaseFast",
+        prefix: "$",
+        note: "Zig 0.15.2+",
+    },
+];
+---
+
+<div
+    class:list={[
+        "install-bar rounded-xl border border-border-light bg-bg-code overflow-hidden shadow-[inset_0_1px_0_rgba(255,255,255,0.05),0_12px_32px_-16px_rgba(0,0,0,0.85)]",
+        compact ? "max-w-xl mx-auto" : "w-full",
+    ]}
+    data-install-bar
+>
+    <!-- Method tabs -->
+    <div
+        class="flex items-center justify-between gap-2 px-2.5 py-2 border-b border-border bg-white/[0.02]"
+        role="tablist"
+        aria-label="Installation method"
+    >
+        <div class="flex items-center gap-1 flex-wrap">
+            {methods.map((m, idx) => (
+                <button
+                    type="button"
+                    role="tab"
+                    id={`${idPrefix}-tab-${m.id}`}
+                    aria-selected={idx === 0 ? "true" : "false"}
+                    data-install-tab
+                    data-cmd={m.cmd}
+                    data-note={m.note}
+                    class:list={[
+                        "px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer",
+                        idx === 0
+                            ? "bg-white/[0.09] text-text-primary shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]"
+                            : "text-text-muted hover:text-text-secondary hover:bg-white/[0.04]",
+                    ]}
+                >
+                    {m.label}
+                </button>
+            ))}
+        </div>
+        <span class="hidden sm:inline font-mono text-[11px] text-text-muted pr-1.5" data-install-note>
+            {methods[0].note}
+        </span>
+    </div>
+
+    <!-- Command row -->
+    <div class="flex items-center justify-between gap-3 px-4 py-3.5">
+        <div class="min-w-0 flex-1 overflow-x-auto">
+            <code class="text-sm font-mono whitespace-nowrap block text-left">
+                <span class="text-jake-strong select-none mr-2">$</span><span
+                    class="text-text-primary"
+                    data-install-cmd>{methods[0].cmd}</span
+                >
+            </code>
+        </div>
+        <button
+            type="button"
+            data-install-copy
+            aria-label="Copy install command"
+            class="shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-border bg-bg-secondary hover:border-border-light hover:text-text-primary text-text-secondary text-xs font-medium transition-colors cursor-pointer"
+        >
+            <Copy size={13} data-copy-icon />
+            <Check size={13} class="hidden text-emerald-400" data-check-icon />
+            <span data-copy-label>Copy</span>
+        </button>
+    </div>
+    <span class="sr-only" aria-live="polite" data-install-live></span>
+</div>
+
+<script>
+    document.querySelectorAll<HTMLElement>("[data-install-bar]").forEach((bar) => {
+        if (bar.dataset.bound === "true") return;
+        bar.dataset.bound = "true";
+
+        const tabs = bar.querySelectorAll<HTMLButtonElement>("[data-install-tab]");
+        const cmdEl = bar.querySelector<HTMLElement>("[data-install-cmd]");
+        const noteEl = bar.querySelector<HTMLElement>("[data-install-note]");
+        const copyBtn = bar.querySelector<HTMLButtonElement>("[data-install-copy]");
+        const copyIcon = bar.querySelector<SVGElement>("[data-copy-icon]");
+        const checkIcon = bar.querySelector<SVGElement>("[data-check-icon]");
+        const copyLabel = bar.querySelector<HTMLElement>("[data-copy-label]");
+        const liveEl = bar.querySelector<HTMLElement>("[data-install-live]");
+
+        let currentCmd = cmdEl?.textContent?.trim() ?? "";
+        let resetTimer: number | undefined;
+
+        tabs.forEach((tab) => {
+            tab.addEventListener("click", () => {
+                tabs.forEach((t) => {
+                    const active = t === tab;
+                    t.setAttribute("aria-selected", String(active));
+                    t.classList.toggle("bg-white/[0.09]", active);
+                    t.classList.toggle("text-text-primary", active);
+                    t.classList.toggle("shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]", active);
+                    t.classList.toggle("text-text-muted", !active);
+                });
+                currentCmd = tab.dataset.cmd ?? "";
+                if (cmdEl) cmdEl.textContent = currentCmd;
+                if (noteEl && tab.dataset.note) noteEl.textContent = tab.dataset.note;
+            });
+        });
+
+        copyBtn?.addEventListener("click", async () => {
+            try {
+                await navigator.clipboard.writeText(currentCmd);
+                copyIcon?.classList.add("hidden");
+                checkIcon?.classList.remove("hidden");
+                if (copyLabel) copyLabel.textContent = "Copied";
+                if (liveEl) liveEl.textContent = "Copied install command to clipboard";
+                window.clearTimeout(resetTimer);
+                resetTimer = window.setTimeout(() => {
+                    copyIcon?.classList.remove("hidden");
+                    checkIcon?.classList.add("hidden");
+                    if (copyLabel) copyLabel.textContent = "Copy";
+                    if (liveEl) liveEl.textContent = "";
+                }, 1800);
+            } catch {
+                if (copyLabel) copyLabel.textContent = "Select & copy";
+            }
+        });
+    });
+</script>

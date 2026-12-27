@@ -3,42 +3,117 @@
 @theme {
   /* Jake Brand Colors */
   --color-jake: #f43f5e;
-  --color-jake-light: #fb7185;
+  --color-jake-light: #f43f5e;
   --color-jake-dark: #e11d48;
 
   /* Syntax highlighting */
   --color-syntax-keyword: #f43f5e;
   --color-syntax-string: #22c55e;
-  --color-syntax-comment: #6b7280;
+  --color-syntax-comment: #71717a;
   --color-syntax-variable: #60a5fa;
   --color-syntax-function: #c084fc;
 }
 
-/* Custom properties for backgrounds/text (not in @theme to avoid conflicts) */
+/* Color-space progressive enhancement for oklab gradients */
 :root {
-  --jake-glow: rgba(244, 63, 94, 0.4);
-  --bg-primary: #0a0a0a;
-  --bg-secondary: #111111;
-  --bg-tertiary: #1a1a1a;
-  --bg-card: #151515;
-  --bg-code: #0d0d0d;
+  color-scheme: dark;
+  --in-oklab: ;
+  --jake-glow: rgba(244, 63, 94, 0.22);
+  --jake-glow-soft: rgba(244, 63, 94, 0.1);
+  --bg-primary: #09090b;
+  --bg-secondary: #0e0e11;
+  --bg-tertiary: #16161b;
+  --bg-card: #111115;
+  --bg-code: #0c0c0f;
   --text-primary: #fafafa;
   --text-secondary: #a1a1aa;
   --text-muted: #71717a;
-  --border-color: #27272a;
-  --border-light: #3f3f46;
+  --border-color: rgba(255, 255, 255, 0.08);
+  --border-light: rgba(255, 255, 255, 0.16);
+  --surface-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+
+@supports (background: linear-gradient(in oklab, white, black)) {
+  :root {
+    --in-oklab: in oklab;
+  }
 }
 
 /* Base styles */
 html {
-  scroll-behavior: smooth;
+  background-color: var(--bg-primary);
+  scrollbar-gutter: stable;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  html {
+    scroll-behavior: smooth;
+  }
 }
 
 body {
-  font-family: 'Inter', system-ui, -apple-system, sans-serif;
-  background: var(--bg-primary);
+  font-family: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  background-color: var(--bg-primary);
   color: var(--text-primary);
+  overflow-x: clip;
   overflow-wrap: anywhere;
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+}
+
+/* Typography utilities */
+h1, h2, h3 {
+  text-wrap: balance;
+  letter-spacing: -0.025em;
+}
+
+p {
+  text-wrap: pretty;
+}
+
+.display-hero {
+  font-size: clamp(2.15rem, 1.35rem + 3.4vw, 4.25rem);
+  line-height: 1.05;
+  letter-spacing: -0.04em;
+}
+
+.display-section {
+  font-size: clamp(1.95rem, 1.45rem + 1.8vw, 3rem);
+  line-height: 1.1;
+  letter-spacing: -0.03em;
+}
+
+.display-feature {
+  font-size: clamp(2.25rem, 1.6rem + 2.4vw, 3.5rem);
+  line-height: 1.08;
+  letter-spacing: -0.035em;
+}
+
+.eyebrow {
+  font-family: 'JetBrains Mono', 'Fira Code', ui-monospace, monospace;
+  font-size: 0.75rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  font-weight: 500;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Accessible focus outlines */
+:focus-visible {
+  outline: 2px solid #f43f5e;
+  outline-offset: 2px;
+  border-radius: 0.25rem;
+}
+
+/* Default .grid to minmax(0, 1fr) in @layer base so responsive grids
+   (e.g. `grid lg:grid-cols-12`) never default to `auto` (max-content) on phones,
+   while any Tailwind utility (`grid-cols-2`, `lg:grid-cols-12`) cleanly overrides it. */
+@layer base {
+  .grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 /* Code examples must not set the minimum width of their grid columns. */
@@ -48,15 +123,16 @@ body {
 
 /* Code block base */
 pre, code {
-  font-family: 'Fira Code', 'SF Mono', Consolas, monospace;
+  font-family: 'JetBrains Mono', 'Fira Code', 'SF Mono', Consolas, monospace;
 }
 
 pre {
   max-inline-size: 100%;
   overflow-x: auto;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
 }
 
-/* Keep examples readable without sideways scrolling on phones. */
 @media (width < 48rem) {
   pre,
   pre code {
@@ -65,54 +141,151 @@ pre {
   }
 }
 
-/* Gradient text utility */
+/* Brand accent text — crisp Jake red (no pinkish gradient) */
 .text-gradient {
-  background: linear-gradient(135deg, #f43f5e 0%, #fb7185 100%);
-  -webkit-background-clip: text;
-  -webkit-text-fill-color: transparent;
-  background-clip: text;
+  color: #f43f5e;
 }
 
-/* Glow effect */
+/* Layered architectural surfaces & shadows */
+.surface-card {
+  background-color: var(--bg-card);
+  border: 1px solid var(--border-color);
+  box-shadow: var(--surface-highlight), 0 1px 2px rgba(0, 0, 0, 0.45);
+}
+
+.surface-code {
+  background: var(--bg-code);
+  border: 1px solid var(--border-color);
+  box-shadow:
+    var(--surface-highlight),
+    0 20px 50px -24px rgba(0, 0, 0, 0.85),
+    0 4px 14px -4px rgba(0, 0, 0, 0.55);
+}
+
+.surface-code-accent {
+  background: var(--bg-code);
+  border: 1px solid rgba(244, 63, 94, 0.34);
+  box-shadow:
+    inset 0 1px 0 rgba(244, 63, 94, 0.16),
+    0 24px 64px -24px rgba(0, 0, 0, 0.9),
+    0 0 0 1px rgba(244, 63, 94, 0.08),
+    0 12px 36px -18px rgba(244, 63, 94, 0.16);
+}
+
+/* Refined ambient accents */
 .glow {
-  box-shadow: 0 0 40px var(--jake-glow);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    0 8px 22px -8px rgba(244, 63, 94, 0.4),
+    0 1px 2px rgba(0, 0, 0, 0.4);
 }
 
 .glow-sm {
-  box-shadow: 0 0 20px var(--jake-glow);
+  box-shadow:
+    inset 0 1px 0 rgba(244, 63, 94, 0.12),
+    0 16px 40px -20px rgba(244, 63, 94, 0.18),
+    0 2px 8px rgba(0, 0, 0, 0.45);
 }
 
-/* Fade in animation */
-@keyframes fadeIn {
-  from { opacity: 0; transform: translateY(10px); }
-  to { opacity: 1; transform: translateY(0); }
+/* Interactive card hover — compositor-only motion */
+.card-interactive {
+  transition: border-color 180ms ease, background-color 180ms ease, box-shadow 220ms ease;
 }
 
-.animate-fade-in {
-  animation: fadeIn 0.6s ease-out forwards;
+.card-interactive:hover {
+  border-color: rgba(244, 63, 94, 0.4);
+  box-shadow:
+    inset 0 1px 0 rgba(244, 63, 94, 0.12),
+    0 18px 44px -20px rgba(0, 0, 0, 0.85),
+    0 0 24px -14px rgba(244, 63, 94, 0.2);
 }
 
-/* Smooth hover transitions */
-.hover-lift {
-  transition: transform 0.2s ease, box-shadow 0.2s ease;
+@media (prefers-reduced-motion: no-preference) {
+  .card-interactive {
+    transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1), border-color 180ms ease, background-color 180ms ease, box-shadow 220ms ease;
+  }
+
+  .card-interactive:hover {
+    transform: translateY(-2px);
+  }
 }
 
-.hover-lift:hover {
-  transform: translateY(-2px);
-  box-shadow: 0 10px 40px rgba(0, 0, 0, 0.3);
+/* Masked architectural hero grid */
+.hero-backdrop {
+  position: relative;
+  isolation: isolate;
 }
 
-/* Grid background pattern */
-.bg-grid {
+.hero-backdrop::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -2;
   background-image:
-    linear-gradient(rgba(255, 255, 255, 0.02) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(255, 255, 255, 0.02) 1px, transparent 1px);
-  background-size: 60px 60px;
+    linear-gradient(to right, rgba(255, 255, 255, 0.032) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.032) 1px, transparent 1px);
+  background-size: 48px 48px;
+  -webkit-mask-image: radial-gradient(ellipse 75% 65% at 50% 15%, black 15%, transparent 80%);
+  mask-image: radial-gradient(ellipse 75% 65% at 50% 15%, black 15%, transparent 80%);
+  pointer-events: none;
 }
 
-/* Radial gradient overlay */
-.bg-radial {
-  background: radial-gradient(ellipse 80% 50% at 50% -20%, var(--jake-glow), transparent);
+.hero-backdrop::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: radial-gradient(ellipse 60% 38% at 50% -10%, rgba(244, 63, 94, 0.12), transparent 70%);
+  pointer-events: none;
+}
+
+/* Subtle section zenith light */
+.zenith-glow {
+  position: relative;
+  isolation: isolate;
+}
+
+.zenith-glow::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: radial-gradient(ellipse 55% 45% at 50% 0%, rgba(244, 63, 94, 0.08), transparent 68%);
+  pointer-events: none;
+}
+
+/* Top specular crimson hairline */
+.top-hairline {
+  position: relative;
+}
+
+.top-hairline::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  inset-inline: 14%;
+  height: 1px;
+  background: linear-gradient(to right, transparent, rgba(244, 63, 94, 0.65), transparent);
+  pointer-events: none;
+}
+
+/* Subgrid-backed feature card grid */
+.feature-cards-grid {
+  display: grid;
+  grid-template-columns: repeat(1, minmax(0, 1fr));
+  gap: 1.25rem;
+}
+
+@media (width >= 48rem) {
+  .feature-cards-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (width >= 64rem) {
+  .feature-cards-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
 }
 
 /* Custom utility classes using CSS variables */
@@ -136,24 +309,23 @@ pre {
 .text-syntax-variable { color: var(--color-syntax-variable); }
 .text-syntax-function { color: var(--color-syntax-function); }
 
-/* Jake color utilities with opacity */
+/* Jake color utilities */
 .bg-jake { background-color: #f43f5e; }
 .bg-jake-dark { background-color: #e11d48; }
-.bg-jake-light { background-color: #fb7185; }
+.bg-jake-light { background-color: #f43f5e; }
 .text-jake { color: #f43f5e; }
+.text-jake-strong { color: #f43f5e; }
 .text-jake-dark { color: #e11d48; }
-.text-jake-light { color: #fb7185; }
+.text-jake-light { color: #f43f5e; }
 .border-jake { border-color: #f43f5e; }
 
-/* Jake with opacity */
-.bg-jake\/5 { background-color: rgba(244, 63, 94, 0.05); }
-.bg-jake\/10 { background-color: rgba(244, 63, 94, 0.1); }
-.bg-jake\/20 { background-color: rgba(244, 63, 94, 0.2); }
-.border-jake\/30 { border-color: rgba(244, 63, 94, 0.3); }
-.border-jake\/50 { border-color: rgba(244, 63, 94, 0.5); }
+.bg-jake\/5 { background-color: rgba(244, 63, 94, 0.06); }
+.bg-jake\/10 { background-color: rgba(244, 63, 94, 0.12); }
+.bg-jake\/15 { background-color: rgba(244, 63, 94, 0.16); }
+.bg-jake\/20 { background-color: rgba(244, 63, 94, 0.22); }
+.border-jake\/20 { border-color: rgba(244, 63, 94, 0.22); }
+.border-jake\/30 { border-color: rgba(244, 63, 94, 0.34); }
+.border-jake\/50 { border-color: rgba(244, 63, 94, 0.55); }
 
-/* Muted with opacity */
-.bg-text-muted\/10 { background-color: rgba(113, 113, 122, 0.1); }
-
-/* Background opacity utilities */
-.bg-bg-primary\/80 { background-color: rgba(10, 10, 10, 0.8); }
+.bg-text-muted\/10 { background-color: rgba(113, 113, 122, 0.12); }
+.bg-bg-primary\/80 { background-color: rgba(9, 9, 11, 0.82); }

@@ -1,0 +1,67 @@
+---
+import { FileCode, Terminal } from "lucide-astro";
+
+interface Props {
+    title: string;
+    kind?: "file" | "terminal";
+    badge?: string;
+    highlighted?: boolean;
+    code: string;
+    muted?: boolean;
+    class?: string;
+}
+
+const {
+    title,
+    kind = "file",
+    badge,
+    highlighted = false,
+    code,
+    muted = false,
+    class: className = "",
+} = Astro.props;
+---
+
+<div
+    class:list={[
+        "rounded-xl overflow-hidden flex flex-col",
+        highlighted ? "surface-code-accent top-hairline" : "surface-code",
+        className,
+    ]}
+>
+    <div class="flex items-center justify-between gap-3 px-4 py-2.5 border-b border-border bg-white/[0.02]">
+        <div class="flex items-center gap-2 min-w-0">
+            {kind === "terminal" ? (
+                <Terminal size={14} class={highlighted ? "text-jake shrink-0" : "text-text-muted shrink-0"} />
+            ) : (
+                <FileCode size={14} class={highlighted ? "text-jake shrink-0" : "text-text-muted shrink-0"} />
+            )}
+            <span
+                class:list={[
+                    "font-mono text-xs truncate",
+                    highlighted ? "text-text-primary font-medium" : "text-text-secondary",
+                ]}
+            >
+                {title}
+            </span>
+        </div>
+        {badge && (
+            <span
+                class:list={[
+                    "shrink-0 font-mono text-[11px] px-2 py-0.5 rounded-md border",
+                    highlighted
+                        ? "border-jake/30 bg-jake/10 text-jake-light"
+                        : "border-border bg-white/[0.03] text-text-muted",
+                ]}
+            >
+                {badge}
+            </span>
+        )}
+    </div>
+    <pre
+        class:list={[
+            "p-5 text-[13px] leading-[1.68] overflow-x-auto flex-1",
+            muted ? "text-text-secondary" : "text-text-primary",
+        ]}
+    ><code set:html={code} /></pre>
+</div>

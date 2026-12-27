@@ -1,0 +1,90 @@
+---
+import { ArrowLeft, ArrowRight, BookOpen } from "lucide-astro";
+
+interface NavLink {
+    href: string;
+    title: string;
+}
+
+interface Props {
+    title: string;
+    subtitle: string;
+    docsHref: string;
+    docsLabel?: string;
+    prev?: NavLink;
+    next?: NavLink;
+}
+
+const {
+    title,
+    subtitle,
+    docsHref,
+    docsLabel = "Read the Docs",
+    prev,
+    next,
+} = Astro.props;
+---
+
+<section class="py-20 border-t border-border zenith-glow">
+    <div class="max-w-6xl mx-auto px-5 sm:px-6 space-y-12">
+        <div class="surface-card top-hairline rounded-2xl p-8 sm:p-10 flex flex-col md:flex-row items-start md:items-center justify-between gap-6">
+            <div class="space-y-2 max-w-xl">
+                <h2 class="text-2xl sm:text-3xl font-bold text-text-primary">{title}</h2>
+                <p class="text-text-secondary leading-relaxed">{subtitle}</p>
+            </div>
+            <div class="flex flex-wrap items-center gap-3 shrink-0">
+                <a
+                    href={docsHref}
+                    class="inline-flex items-center gap-2 bg-jake hover:bg-jake-dark text-white px-5 py-2.5 rounded-lg text-sm font-medium transition-colors glow"
+                >
+                    <BookOpen size={15} />
+                    {docsLabel}
+                </a>
+                <a
+                    href="/features"
+                    class="inline-flex items-center gap-2 border border-border-light bg-bg-secondary hover:bg-bg-tertiary text-text-primary px-5 py-2.5 rounded-lg text-sm font-medium transition-colors"
+                >
+                    All Features
+                </a>
+            </div>
+        </div>
+
+        {(prev || next) && (
+            <nav aria-label="Feature navigation" class="grid sm:grid-cols-2 gap-4">
+                {prev ? (
+                    <a
+                        href={prev.href}
+                        class="group surface-card card-interactive rounded-xl p-5 flex items-center gap-4"
+                    >
+                        <span class="w-9 h-9 rounded-lg border border-border bg-bg-secondary flex items-center justify-center text-text-secondary group-hover:text-jake group-hover:border-jake/30 transition-colors shrink-0">
+                            <ArrowLeft size={16} />
+                        </span>
+                        <div>
+                            <div class="eyebrow text-text-muted text-[11px]">Previous</div>
+                            <div class="text-sm font-semibold text-text-primary group-hover:text-jake-light transition-colors mt-0.5">
+                                {prev.title}
+                            </div>
+                        </div>
+                    </a>
+                ) : <div />}
+
+                {next ? (
+                    <a
+                        href={next.href}
+                        class="group surface-card card-interactive rounded-xl p-5 flex items-center justify-end gap-4 text-right"
+                    >
+                        <div>
+                            <div class="eyebrow text-text-muted text-[11px]">Next Feature</div>
+                            <div class="text-sm font-semibold text-text-primary group-hover:text-jake-light transition-colors mt-0.5">
+                                {next.title}
+                            </div>
+                        </div>
+                        <span class="w-9 h-9 rounded-lg border border-border bg-bg-secondary flex items-center justify-center text-text-secondary group-hover:text-jake group-hover:border-jake/30 transition-colors shrink-0">
+                            <ArrowRight size={16} />
+                        </span>
+                    </a>
+                ) : <div />}
+            </nav>
+        )}
+    </div>
+</section>
