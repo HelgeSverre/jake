@@ -1,0 +1,344 @@
+---
+import BaseLayout from "../../layouts/BaseLayout.astro";
+import {
+    ArrowRight,
+    Gauge,
+    Workflow,
+    Cpu,
+    Database,
+    Container,
+    ShieldCheck,
+    Package,
+    GitBranch,
+    FolderInput,
+    Layers,
+    Rocket,
+    Zap,
+    Globe,
+    Layout,
+    Terminal,
+} from "lucide-astro";
+
+type Category = "builds" | "devops" | "web" | "git";
+
+const categories: Array<{ id: "all" | Category; label: string }> = [
+    { id: "all", label: "All Recipes" },
+    { id: "builds", label: "Builds & Scale" },
+    { id: "devops", label: "DevOps & CI" },
+    { id: "web", label: "Web & Data" },
+    { id: "git", label: "Git & Releases" },
+];
+
+const recipes: Array<{
+    slug: string;
+    title: string;
+    category: Category;
+    categoryLabel: string;
+    description: string;
+    tags: string[];
+    icon: typeof Gauge;
+}> = [
+    {
+        slug: "/examples/file-caching",
+        title: "Incremental Builds",
+        category: "builds",
+        categoryLabel: "Builds & Scale",
+        description: "Use file targets and @cache patterns to skip unchanged compilation steps.",
+        tags: ["file", "@cache", "@needs"],
+        icon: Package,
+    },
+    {
+        slug: "/examples/parallel-execution",
+        title: "Parallel Execution",
+        category: "builds",
+        categoryLabel: "Builds & Scale",
+        description: "Structure independent lint, test, and build targets for maximum -j throughput.",
+        tags: ["-j", "[deps]", "graph"],
+        icon: Zap,
+    },
+    {
+        slug: "/examples/modular-imports",
+        title: "Modular Projects",
+        category: "builds",
+        categoryLabel: "Builds & Scale",
+        description: "Split a growing Jakefile into clean, reusable modules under jake/.",
+        tags: ["@import", "as ns", "@cache"],
+        icon: FolderInput,
+    },
+    {
+        slug: "/examples/monorepo",
+        title: "Monorepo Management",
+        category: "builds",
+        categoryLabel: "Builds & Scale",
+        description: "Organize multi-package workspaces with namespaced and @rooted sub-projects.",
+        tags: ["@import", "@rooted", "-j"],
+        icon: Layers,
+    },
+    {
+        slug: "/examples/cross-platform-build",
+        title: "Cross-Platform Builds",
+        category: "builds",
+        categoryLabel: "Builds & Scale",
+        description: "Compile binaries across Linux, macOS, and Windows using @each and @platform.",
+        tags: ["@each", "@platform", "@confirm"],
+        icon: Cpu,
+    },
+    {
+        slug: "/examples/benchmarking",
+        title: "Benchmarking Workflows",
+        category: "builds",
+        categoryLabel: "Builds & Scale",
+        description: "Reproducible performance suites with hyperfine, @each loops, and @needs checks.",
+        tags: ["@each", "@needs", "lowercase()"],
+        icon: Gauge,
+    },
+    {
+        slug: "/examples/docker-workflows",
+        title: "Docker Workflows",
+        category: "devops",
+        categoryLabel: "DevOps & CI",
+        description: "Build, tag, push, compose, and prune Docker stacks with @confirm guardrails.",
+        tags: ["@needs", "@confirm", "@post"],
+        icon: Container,
+    },
+    {
+        slug: "/examples/cicd-integration",
+        title: "CI/CD Integration",
+        category: "devops",
+        categoryLabel: "DevOps & CI",
+        description: "Run identical Jake pipelines locally and inside GitHub Actions with env(CI).",
+        tags: ["@if env(CI)", "-y", "-j"],
+        icon: Workflow,
+    },
+    {
+        slug: "/examples/environment-validation",
+        title: "Environment Validation",
+        category: "devops",
+        categoryLabel: "DevOps & CI",
+        description: "Fail fast on missing CLIs, install hints, and required secrets before tasks run.",
+        tags: ["@needs", "@require", "@dotenv"],
+        icon: ShieldCheck,
+    },
+    {
+        slug: "/examples/web-development",
+        title: "Web Development",
+        category: "web",
+        categoryLabel: "Web & Data",
+        description: "End-to-end TypeScript, CSS, testing, and watch-mode workflows for frontend apps.",
+        tags: ["@watch", "file", "is_watching()"],
+        icon: Globe,
+    },
+    {
+        slug: "/examples/web-project",
+        title: "Web Project Starter",
+        category: "web",
+        categoryLabel: "Web & Data",
+        description: "Clean starter Jakefile for a full-stack web repository with dev, build, and deploy.",
+        tags: ["@dotenv", "@group", "@default"],
+        icon: Layout,
+    },
+    {
+        slug: "/examples/database-tasks",
+        title: "Database Tasks",
+        category: "web",
+        categoryLabel: "Web & Data",
+        description: "Migrations, seeding, backups, restores, and destructive resets behind @confirm.",
+        tags: ["@confirm", "@needs", "@pre/@post"],
+        icon: Database,
+    },
+    {
+        slug: "/examples/git-automation",
+        title: "Git Automation",
+        category: "git",
+        categoryLabel: "Git & Releases",
+        description: "Automate pre-commit checks, conventional commits, branch cleanup, and tagging.",
+        tags: ["@group", "@desc", "params"],
+        icon: GitBranch,
+    },
+    {
+        slug: "/examples/open-source-release",
+        title: "Open Source Release",
+        category: "git",
+        categoryLabel: "Git & Releases",
+        description: "Full release automation: cross-platform artifacts, checksums, tags, and GitHub Releases.",
+        tags: ["@each", "@confirm", "@require"],
+        icon: Rocket,
+    },
+];
+---
+
+<BaseLayout
+    title="Cookbook — Jake"
+    description="Copy-pasteable, production-tested Jakefiles for incremental builds, monorepos, Docker, CI/CD, databases, web apps, and releases."
+>
+    <!-- Hero -->
+    <section class="hero-backdrop pt-28 pb-16 sm:pt-36 sm:pb-20 border-b border-border">
+        <div class="max-w-6xl mx-auto px-5 sm:px-6">
+            <div class="max-w-3xl mx-auto text-center space-y-6">
+                <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full border border-jake/30 bg-jake/10 eyebrow text-jake">
+                    Cookbook · {recipes.length} Recipes
+                </div>
+
+                <h1 class="display-hero font-bold text-text-primary">
+                    Production-ready <span class="text-gradient">Jakefiles.</span>
+                </h1>
+
+                <p class="text-lg sm:text-xl text-text-secondary leading-relaxed max-w-2xl mx-auto">
+                    Real-world patterns you can copy directly into your project—from incremental builds and monorepos to Docker, databases, and automated releases.
+                </p>
+            </div>
+        </div>
+    </section>
+
+    <!-- Filterable Recipes Grid -->
+    <section class="py-16 sm:py-24" data-cookbook>
+        <div class="max-w-6xl mx-auto px-5 sm:px-6 space-y-10">
+            <!-- Category Filter Bar -->
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div
+                    class="flex flex-wrap gap-1.5 p-1.5 rounded-xl border border-border bg-bg-secondary"
+                    role="tablist"
+                    aria-label="Filter cookbook recipes by category"
+                >
+                    {categories.map((cat, idx) => (
+                        <button
+                            type="button"
+                            role="tab"
+                            aria-selected={idx === 0 ? "true" : "false"}
+                            data-cookbook-filter={cat.id}
+                            class:list={[
+                                "px-3.5 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap",
+                                idx === 0
+                                    ? "bg-white/[0.1] text-text-primary shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]"
+                                    : "text-text-muted hover:text-text-secondary hover:bg-white/[0.04]",
+                            ]}
+                        >
+                            {cat.label}
+                        </button>
+                    ))}
+                </div>
+
+                <p class="font-mono text-xs text-text-muted tabular-nums" data-cookbook-count>
+                    Showing {recipes.length} of {recipes.length} recipes
+                </p>
+            </div>
+
+            <!-- Cards -->
+            <div class="grid md:grid-cols-2 lg:grid-cols-3 gap-5">
+                {recipes.map((recipe) => (
+                    <a
+                        href={recipe.slug}
+                        data-cookbook-card={recipe.category}
+                        class="group surface-card card-interactive rounded-2xl p-6 flex flex-col justify-between gap-5"
+                    >
+                        <div class="space-y-4">
+                            <div class="flex items-center justify-between gap-2">
+                                <span class="w-9 h-9 rounded-lg border border-jake/30 bg-jake/10 flex items-center justify-center text-jake shrink-0">
+                                    <recipe.icon size={17} strokeWidth={1.75} />
+                                </span>
+                                <span class="font-mono text-[11px] text-text-muted">
+                                    {recipe.categoryLabel}
+                                </span>
+                            </div>
+
+                            <div>
+                                <h2 class="text-lg font-semibold text-text-primary group-hover:text-jake transition-colors">
+                                    {recipe.title}
+                                </h2>
+                                <p class="text-sm text-text-secondary leading-relaxed mt-1.5">
+                                    {recipe.description}
+                                </p>
+                            </div>
+
+                            <div class="flex flex-wrap gap-1.5 pt-1">
+                                {recipe.tags.map((tag) => (
+                                    <span class="font-mono text-[11px] px-2 py-0.5 rounded border border-border bg-bg-code text-text-secondary">
+                                        {tag}
+                                    </span>
+                                ))}
+                            </div>
+                        </div>
+
+                        <div class="pt-4 border-t border-border flex items-center justify-between text-sm font-medium text-text-secondary group-hover:text-jake transition-colors">
+                            <span>View recipe</span>
+                            <ArrowRight size={15} class="transition-transform group-hover:translate-x-0.5" />
+                        </div>
+                    </a>
+                ))}
+            </div>
+        </div>
+    </section>
+
+    <!-- Scaffold Callout -->
+    <section class="py-20 border-t border-border bg-bg-secondary/50 zenith-glow">
+        <div class="max-w-5xl mx-auto px-5 sm:px-6">
+            <div class="surface-card top-hairline rounded-2xl p-8 sm:p-10 flex flex-col lg:flex-row items-start lg:items-center justify-between gap-8">
+                <div class="space-y-3 max-w-xl">
+                    <div class="eyebrow text-jake">Instant Starter</div>
+                    <h2 class="text-2xl sm:text-3xl font-bold text-text-primary">
+                        Generate a Jakefile from the CLI
+                    </h2>
+                    <p class="text-sm sm:text-base text-text-secondary leading-relaxed">
+                        Run <code class="text-jake">jake init</code> to scaffold a starter Jakefile tailored to your stack, then customize it with directives from the cookbook.
+                    </p>
+                </div>
+
+                <div class="w-full lg:w-auto space-y-4">
+                    <div class="rounded-xl border border-border-light bg-bg-code px-4 py-3 font-mono text-xs sm:text-sm flex items-center gap-2.5">
+                        <Terminal size={14} class="text-jake shrink-0" />
+                        <code><span class="text-text-muted">$</span> jake init -t rust</code>
+                    </div>
+                    <div class="flex flex-wrap gap-3">
+                        <a
+                            href="/docs/quick-start"
+                            class="inline-flex items-center gap-2 bg-jake hover:bg-jake-dark text-white px-5 py-2.5 rounded-lg text-sm font-semibold transition-colors glow"
+                        >
+                            Quick Start
+                            <ArrowRight size={15} />
+                        </a>
+                        <a
+                            href="/reference/directives"
+                            class="inline-flex items-center gap-2 border border-border-light bg-bg-secondary hover:bg-bg-tertiary text-text-primary px-5 py-2.5 rounded-lg text-sm font-medium transition-colors"
+                        >
+                            Directives Reference
+                        </a>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <script>
+        document.querySelectorAll<HTMLElement>("[data-cookbook]").forEach((root) => {
+            const buttons = root.querySelectorAll<HTMLButtonElement>("[data-cookbook-filter]");
+            const cards = root.querySelectorAll<HTMLElement>("[data-cookbook-card]");
+            const countEl = root.querySelector<HTMLElement>("[data-cookbook-count]");
+            const total = cards.length;
+
+            buttons.forEach((btn) => {
+                btn.addEventListener("click", () => {
+                    const filter = btn.dataset.cookbookFilter ?? "all";
+                    buttons.forEach((b) => {
+                        const active = b === btn;
+                        b.setAttribute("aria-selected", String(active));
+                        b.classList.toggle("bg-white/[0.1]", active);
+                        b.classList.toggle("text-text-primary", active);
+                        b.classList.toggle("shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]", active);
+                        b.classList.toggle("text-text-muted", !active);
+                    });
+
+                    let shown = 0;
+                    cards.forEach((card) => {
+                        const match = filter === "all" || card.dataset.cookbookCard === filter;
+                        card.hidden = !match;
+                        if (match) shown++;
+                    });
+
+                    if (countEl) {
+                        countEl.textContent = `Showing ${shown} of ${total} recipes`;
+                    }
+                });
+            });
+        });
+    </script>
+</BaseLayout>

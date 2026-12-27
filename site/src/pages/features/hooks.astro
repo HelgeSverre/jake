@@ -73,7 +73,10 @@ const hookTypes = [
         badgeClass: "border-emerald-500/30 bg-emerald-500/10 text-emerald-300",
         desc: "Declared at the top level outside any recipe. Runs automatically before and after every executed recipe.",
         code: `<span class="text-syntax-keyword">@pre</span> echo <span class="text-syntax-string">"Starting Jake run..."</span>
-<span class="text-syntax-keyword">@post</span> echo <span class="text-syntax-string">"Finished!"</span>`,
+<span class="text-syntax-keyword">@post</span> echo <span class="text-syntax-string">"Finished!"</span>
+
+<span class="text-syntax-keyword">task</span> <span class="text-syntax-function">build</span>:
+    cargo build --release`,
     },
     {
         title: "@on_error",
@@ -224,7 +227,7 @@ const useCases = [
                             </div>
                             <p class="text-sm text-text-secondary leading-relaxed">{hook.desc}</p>
                         </div>
-                        <pre class="rounded-xl border border-border bg-bg-code p-4 text-xs leading-relaxed overflow-x-auto"><code set:html={hook.code} /></pre>
+                        <pre class="flex-1 rounded-xl border border-border bg-bg-code p-4 text-xs leading-relaxed overflow-x-auto"><code set:html={hook.code} /></pre>
                     </div>
                 ))}
             </div>

@@ -27,6 +27,8 @@ const {
 const logo = "{j}";
 const pathname = Astro.url.pathname.replace(/\/+$/, "") || "/";
 const isFeaturesRoute = pathname === "/features" || pathname.startsWith("/features/");
+const isMigrateRoute = pathname === "/migrate" || pathname.startsWith("/migrate/");
+const isCookbookRoute = pathname === "/cookbook" || pathname.startsWith("/cookbook/");
 
 const featureLinks = [
     {
@@ -202,14 +204,24 @@ const featureLinks = [
                             Docs
                         </a>
                         <a
-                            href="/guides/migrating-from-make"
-                            class="px-3 py-1.5 rounded-lg text-sm font-medium text-text-secondary hover:text-text-primary hover:bg-white/[0.04] transition-colors"
+                            href="/migrate"
+                            class:list={[
+                                "px-3 py-1.5 rounded-lg text-sm font-medium transition-colors",
+                                isMigrateRoute
+                                    ? "text-text-primary bg-white/[0.06]"
+                                    : "text-text-secondary hover:text-text-primary hover:bg-white/[0.04]",
+                            ]}
                         >
                             Migrate
                         </a>
                         <a
-                            href="/examples/benchmarking"
-                            class="px-3 py-1.5 rounded-lg text-sm font-medium text-text-secondary hover:text-text-primary hover:bg-white/[0.04] transition-colors"
+                            href="/cookbook"
+                            class:list={[
+                                "px-3 py-1.5 rounded-lg text-sm font-medium transition-colors",
+                                isCookbookRoute
+                                    ? "text-text-primary bg-white/[0.06]"
+                                    : "text-text-secondary hover:text-text-primary hover:bg-white/[0.04]",
+                            ]}
                         >
                             Cookbook
                         </a>
@@ -288,13 +300,13 @@ const featureLinks = [
                             Documentation
                         </a>
                         <a
-                            href="/guides/migrating-from-make"
+                            href="/migrate"
                             class="px-2 py-2 rounded-lg text-sm text-text-secondary hover:text-text-primary hover:bg-white/[0.04]"
                         >
                             Migration Guides
                         </a>
                         <a
-                            href="/examples/benchmarking"
+                            href="/cookbook"
                             class="px-2 py-2 rounded-lg text-sm text-text-secondary hover:text-text-primary hover:bg-white/[0.04]"
                         >
                             Cookbook
@@ -365,8 +377,8 @@ const featureLinks = [
                             <li><a href="/docs/quick-start" class="hover:text-text-primary transition-colors">Quick Start</a></li>
                             <li><a href="/reference/cli" class="hover:text-text-primary transition-colors">CLI Reference</a></li>
                             <li><a href="/reference/directives" class="hover:text-text-primary transition-colors">Directives</a></li>
-                            <li><a href="/guides/migrating-from-make" class="hover:text-text-primary transition-colors">Migrating from Make</a></li>
-                            <li><a href="/guides/migrating-from-just" class="hover:text-text-primary transition-colors">Migrating from Just</a></li>
+                            <li><a href="/migrate" class="hover:text-text-primary transition-colors">Migration Guides</a></li>
+                            <li><a href="/cookbook" class="hover:text-text-primary transition-colors">Cookbook</a></li>
                         </ul>
                     </div>
 

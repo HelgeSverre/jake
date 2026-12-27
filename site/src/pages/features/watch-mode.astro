@@ -17,10 +17,11 @@ const codeExample = `<span class="text-syntax-comment"># File targets are watche
 <span class="text-syntax-comment"># Branch fast dev builds with is_watching()</span>
 <span class="text-syntax-keyword">task</span> <span class="text-syntax-function">build</span>:
     <span class="text-syntax-keyword">@if</span> <span class="text-syntax-function">is_watching</span>()
-        esbuild src/index.ts --bundle --outfile=dist/app.js
+        esbuild src/index.ts --bundle -o dist/app.js
     <span class="text-syntax-keyword">@else</span>
         npm run lint &amp;&amp; npm run typecheck
-        esbuild src/index.ts --bundle --minify --outfile=dist/app.js
+        esbuild src/index.ts --bundle --minify \\
+            --outfile=dist/app.js
     <span class="text-syntax-keyword">@end</span>`;
 
 const outputExample = `<span class="text-text-muted">$</span> jake -w build

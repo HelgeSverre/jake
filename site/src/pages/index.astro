@@ -132,7 +132,8 @@ const deepDives = [
         codeTitle: "Jakefile",
         code: `<span class="text-syntax-comment"># Stage 1: bundle TypeScript</span>
 <span class="text-syntax-keyword">file</span> <span class="text-syntax-function">dist/bundle.js</span>: <span class="text-text-secondary">src/**/*.ts</span>
-    esbuild src/index.ts --bundle --outfile=dist/bundle.js
+    esbuild src/index.ts --bundle \\
+        --outfile=dist/bundle.js
 
 <span class="text-syntax-comment"># Stage 2: minify only when bundle changes</span>
 <span class="text-syntax-keyword">file</span> <span class="text-syntax-function">dist/app.min.js</span>: <span class="text-text-secondary">dist/bundle.js</span>
@@ -177,7 +178,8 @@ const deepDives = [
 <span class="text-syntax-keyword">task</span> <span class="text-syntax-function">dev</span>:
     <span class="text-syntax-keyword">@watch</span> src/**/*.ts tests/**/*.ts
     <span class="text-syntax-keyword">@if</span> <span class="text-syntax-function">is_watching</span>()
-        esbuild src/index.ts --bundle --outfile=dist/app.js
+        esbuild src/index.ts --bundle \\
+            --outfile=dist/app.js
     <span class="text-syntax-keyword">@else</span>
         npm run lint &amp;&amp; npm run build
     <span class="text-syntax-keyword">@end</span>`,
@@ -310,9 +312,9 @@ const extraCapabilities = [
     <!-- Hero -->
     <section class="hero-backdrop pt-28 pb-16 sm:pt-36 sm:pb-24">
         <div class="max-w-6xl mx-auto px-5 sm:px-6">
-            <div class="grid lg:grid-cols-12 gap-12 lg:gap-10 items-center">
+            <div class="grid lg:grid-cols-12 gap-10 lg:gap-12 items-center">
                 <!-- Left Column -->
-                <div class="lg:col-span-5 space-y-7">
+                <div class="lg:col-span-6 space-y-7">
                     <a
                         href="https://github.com/HelgeSverre/jake/releases"
                         class="group inline-flex items-center gap-2 px-3 py-1.5 rounded-full border border-border-light bg-white/[0.03] hover:border-jake/40 transition-colors text-xs font-mono text-text-secondary max-w-full"
@@ -355,22 +357,22 @@ const extraCapabilities = [
                 </div>
 
                 <!-- Right Column: Interactive Hero Code / Terminal Switcher -->
-                <div class="lg:col-span-7">
+                <div class="lg:col-span-6">
                     <div
                         class="surface-code-accent top-hairline rounded-2xl overflow-hidden"
                         data-hero-preview
                     >
                         <div class="flex items-center justify-between gap-3 px-3.5 py-2.5 border-b border-border bg-white/[0.025]">
-                            <div class="flex items-center gap-1" role="tablist" aria-label="Hero preview">
+                            <div class="flex items-center gap-1 min-w-0" role="tablist" aria-label="Hero preview">
                                 <button
                                     type="button"
                                     role="tab"
                                     aria-selected="true"
                                     aria-controls="hero-panel-file"
                                     data-hero-tab="file"
-                                    class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-mono font-medium bg-white/[0.09] text-text-primary shadow-[inset_0_1px_0_rgba(255,255,255,0.08)] transition-colors cursor-pointer"
+                                    class="shrink-0 whitespace-nowrap inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-mono font-medium bg-white/[0.09] text-text-primary shadow-[inset_0_1px_0_rgba(255,255,255,0.08)] transition-colors cursor-pointer"
                                 >
-                                    <FileCode size={13} class="text-jake" />
+                                    <FileCode size={13} class="text-jake shrink-0" />
                                     Jakefile
                                 </button>
                                 <button
@@ -379,13 +381,13 @@ const extraCapabilities = [
                                     aria-selected="false"
                                     aria-controls="hero-panel-term"
                                     data-hero-tab="term"
-                                    class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-mono font-medium text-text-muted hover:text-text-secondary hover:bg-white/[0.04] transition-colors cursor-pointer"
+                                    class="shrink-0 whitespace-nowrap inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-mono font-medium text-text-muted hover:text-text-secondary hover:bg-white/[0.04] transition-colors cursor-pointer"
                                 >
-                                    <Terminal size={13} />
+                                    <Terminal size={13} class="shrink-0" />
                                     jake -j4 deploy
                                 </button>
                             </div>
-                            <span class="hidden sm:inline font-mono text-[11px] text-text-muted pr-1">
+                            <span class="hidden xl:inline whitespace-nowrap shrink-0 font-mono text-[11px] text-text-muted pr-1">
                                 SHA-256 · Parallel · Hooks
                             </span>
                         </div>
@@ -420,9 +422,9 @@ const extraCapabilities = [
     <!-- Engineering Proof Strip -->
     <section class="border-y border-border bg-bg-secondary/60">
         <div class="max-w-6xl mx-auto px-5 sm:px-6">
-            <dl class="grid grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-white/[0.07]">
+            <dl class="grid grid-cols-2 lg:grid-cols-4 gap-px bg-white/[0.07] -mx-5 sm:mx-0">
                 {stats.map((stat) => (
-                    <div class="py-7 sm:px-6 first:sm:pl-0 last:sm:pr-0">
+                    <div class="bg-[#0c0c0f] py-6 px-5 sm:py-7 sm:px-6">
                         <dt class="eyebrow text-text-muted">{stat.label}</dt>
                         <dd class="mt-2 text-2xl sm:text-3xl font-bold text-text-primary font-mono tabular-nums tracking-tight">
                             {stat.value}
@@ -583,7 +585,7 @@ const extraCapabilities = [
                         </p>
                     </div>
                     <div class="rounded-lg border border-border bg-bg-code px-3 py-2 font-mono text-[11px] text-text-secondary truncate">
-                        <span class="text-syntax-keyword">@import</span> <span class="text-syntax-string">"api/Jakefile"</span> <span class="text-syntax-keyword">as</span> api <span class="text-syntax-keyword">rooted</span>
+                        <span class="text-syntax-keyword">@import</span> <span class="text-syntax-string">"api.jake"</span> <span class="text-syntax-keyword">as</span> api <span class="text-syntax-keyword">rooted</span>
                     </div>
                 </a>
 
@@ -744,17 +746,22 @@ const extraCapabilities = [
     <!-- Interactive Tabbed Engineering Deep-Dive -->
     <section class="py-24 sm:py-28 border-t border-border">
         <div class="max-w-6xl mx-auto px-5 sm:px-6" data-deep-dive>
-            <div class="flex flex-col lg:flex-row lg:items-end justify-between gap-6 mb-10">
-                <div class="space-y-3 max-w-xl">
-                    <div class="eyebrow text-jake">In Practice</div>
-                    <h2 class="display-section font-bold text-text-primary">
-                        Engineered for real repositories.
-                    </h2>
+            <div class="space-y-8 mb-8">
+                <div class="flex flex-col md:flex-row md:items-end justify-between gap-4">
+                    <div class="space-y-3 max-w-2xl">
+                        <div class="eyebrow text-jake">In Practice</div>
+                        <h2 class="display-section font-bold text-text-primary">
+                            Engineered for real repositories.
+                        </h2>
+                    </div>
+                    <p class="text-sm text-text-secondary max-w-xs">
+                        Switch tabs to inspect real Jakefiles and their terminal output.
+                    </p>
                 </div>
 
-                <!-- Tab selector -->
+                <!-- Segmented 4-column tab bar — never wraps awkwardly -->
                 <div
-                    class="flex flex-wrap gap-1.5 p-1 rounded-xl border border-border bg-bg-secondary"
+                    class="grid grid-cols-2 lg:grid-cols-4 gap-1.5 p-1.5 rounded-xl border border-border bg-bg-secondary"
                     role="tablist"
                     aria-label="Feature walkthroughs"
                 >
@@ -767,13 +774,13 @@ const extraCapabilities = [
                             aria-controls={`dd-panel-${item.id}`}
                             data-dd-tab={item.id}
                             class:list={[
-                                "px-3 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer inline-flex items-center gap-1.5",
+                                "px-3.5 py-2.5 rounded-lg text-xs sm:text-sm font-medium transition-colors cursor-pointer inline-flex items-center justify-center gap-2 whitespace-nowrap",
                                 idx === 0
                                     ? "bg-white/[0.1] text-text-primary shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]"
                                     : "text-text-muted hover:text-text-secondary hover:bg-white/[0.04]",
                             ]}
                         >
-                            <span class="font-mono text-[10px] text-jake">{item.index}</span>
+                            <span class="font-mono text-[11px] text-jake">{item.index}</span>
                             <span>{item.tabLabel}</span>
                         </button>
                     ))}
@@ -865,7 +872,7 @@ const extraCapabilities = [
                     <ArrowRight size={16} />
                 </a>
                 <a
-                    href="/guides/migrating-from-make"
+                    href="/migrate"
                     class="inline-flex items-center gap-2 border border-border-light bg-bg-secondary hover:bg-bg-tertiary text-text-primary px-6 py-3 rounded-lg text-sm font-medium transition-colors"
                 >
                     Migration Guides

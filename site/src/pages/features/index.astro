@@ -67,7 +67,7 @@ const features = [
         tagline: "Scale cleanly across workspaces",
         description:
             "Split large Jakefiles into namespaced modules and compose independent sub-projects with @rooted directory semantics.",
-        snippet: `@import "api/Jakefile" as api rooted`,
+        snippet: `@import "api.jake" as api rooted`,
         benefits: [
             "Namespaced recipes, aliases & hooks",
             "@rooted keeps sub-project paths local",
@@ -379,7 +379,7 @@ const comparisonRows: Array<{
                     <ArrowRight size={16} />
                 </a>
                 <a
-                    href="/guides/migrating-from-make"
+                    href="/migrate"
                     class="inline-flex items-center gap-2 border border-border-light bg-bg-secondary hover:bg-bg-tertiary text-text-primary px-6 py-3 rounded-lg text-sm font-medium transition-colors"
                 >
                     Migration Guides

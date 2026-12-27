@@ -1,0 +1,294 @@
+---
+import BaseLayout from "../../layouts/BaseLayout.astro";
+import CodeWindow from "../../components/CodeWindow.astro";
+import InstallBar from "../../components/InstallBar.astro";
+import {
+    ArrowRight,
+    FileCode,
+    Terminal,
+    Layers,
+    Check,
+    Sparkles,
+} from "lucide-astro";
+
+const guides = [
+    {
+        slug: "/guides/migrating-from-make",
+        tool: "GNU Make",
+        sourceFile: "Makefile",
+        interop: true,
+        summary:
+            "Keep incremental builds while dropping tab errors, .PHONY boilerplate, and cryptic automatic variables.",
+        mapping: "$(VAR) → {{var}} · file target",
+        highlights: [
+            "SHA-256 content hashes replace mtime checks",
+            "Native src/**/*.ts globs without $(wildcard)",
+            "Run make.* targets alongside Jake during transition",
+        ],
+    },
+    {
+        slug: "/guides/migrating-from-just",
+        tool: "Just",
+        sourceFile: "justfile",
+        interop: true,
+        summary:
+            "Keep the clean syntax you already like—and gain SHA-256 file targets, parallel -j, hooks, watch mode, and a Web UI.",
+        mapping: "[group('x')] → @group x",
+        highlights: [
+            "Simple recipe syntax works almost verbatim",
+            "Built-in parallel execution & file dependency caching",
+            "Run just.* recipes alongside Jake via --external",
+        ],
+    },
+    {
+        slug: "/guides/migrating-from-taskfile",
+        tool: "Taskfile",
+        sourceFile: "Taskfile.yml",
+        interop: false,
+        summary:
+            "Trade verbose YAML indentation and version headers for a compact, Make-inspired DSL with SHA-256 checksums.",
+        mapping: "sources/generates → file",
+        highlights: [
+            "Dedicated file recipes replace sources/generates",
+            "@import ... as ns rooted matches Taskfile dir:",
+            "No YAML escaping or deep nesting",
+        ],
+    },
+    {
+        slug: "/guides/migrating-from-bash",
+        tool: "Bash Scripts",
+        sourceFile: "build.sh",
+        interop: false,
+        summary:
+            "Replace ad-hoc shell task runners with declarative dependency graphs, built-in help, dry-run, and parallel jobs.",
+        mapping: "build() → task build:",
+        highlights: [
+            "Automatic dependency ordering & deduplication",
+            "Built-in @dotenv, @require, @needs, and @confirm",
+            "No manual PID tracking for parallel steps",
+        ],
+    },
+    {
+        slug: "/guides/migrating-from-mage",
+        tool: "Mage",
+        sourceFile: "magefile.go",
+        interop: false,
+        summary:
+            "Drop the Go build tags and first-run compilation delay for sub-2ms startup and native file targets.",
+        mapping: "mg.Deps(A) → [a]",
+        highlights: [
+            "Instant startup with no Go compilation step",
+            "Namespaced modules via @import ... as ns",
+            "Built-in -j parallelism without goroutine plumbing",
+        ],
+    },
+    {
+        slug: "/guides/migrating-from-invoke",
+        tool: "Invoke",
+        sourceFile: "tasks.py",
+        interop: false,
+        summary:
+            "Move off Python virtualenv dependencies into a single native binary with file caching, hooks, and watch mode.",
+        mapping: "@task(pre=[dep]) → [dep]",
+        highlights: [
+            "Zero Python runtime or pip dependency",
+            "Boolean @if expressions with !, &&, and ||",
+            "Guaranteed @post cleanup & scoped @on_error",
+        ],
+    },
+    {
+        slug: "/guides/migrating-from-doit",
+        tool: "Doit",
+        sourceFile: "dodo.py",
+        interop: false,
+        summary:
+            "Keep content-hashed incremental builds with a fraction of the boilerplate—no Python task dictionaries required.",
+        mapping: "file_dep/targets → file",
+        highlights: [
+            "SHA-256 content hashes instead of MD5",
+            "Native globs without pathlib boilerplate",
+            "@each loops with built-in path functions",
+        ],
+    },
+];
+
+const interopTerminal = `<span class="text-text-muted">$</span> jake --external
+<span class="text-text-secondary">Makefile (Makefile):</span>
+  make.legacy-build
+  make.clean
+
+<span class="text-text-secondary">Justfile (justfile):</span>
+  just.fmt
+  just.lint
+
+<span class="text-text-muted">$</span> jake make.legacy-build
+<span class="text-jake">→</span> make.legacy-build
+<span class="text-emerald-400">✓</span> make.legacy-build  <span class="text-text-muted">0.64s</span>`;
+
+const interopJakefile = `<span class="text-syntax-comment"># Migrate one task at a time</span>
+<span class="text-syntax-keyword">@desc</span> <span class="text-syntax-string">"New Jake build calling legacy step"</span>
+<span class="text-syntax-keyword">task</span> <span class="text-syntax-function">build</span>:
+    make legacy-codegen
+    cargo build --release
+
+<span class="text-syntax-comment"># Delete Makefile when nothing is left</span>`;
+---
+
+<BaseLayout
+    title="Migration Guides — Jake"
+    description="Step-by-step guides for migrating to Jake from Make, Just, Taskfile, Bash scripts, Mage, Invoke, and Doit."
+>
+    <!-- Hero -->
+    <section class="hero-backdrop pt-28 pb-16 sm:pt-36 sm:pb-20 border-b border-border">
+        <div class="max-w-6xl mx-auto px-5 sm:px-6">
+            <div class="max-w-3xl mx-auto text-center space-y-6">
+                <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full border border-jake/30 bg-jake/10 eyebrow text-jake">
+                    Migration Guides
+                </div>
+
+                <h1 class="display-hero font-bold text-text-primary">
+                    Switch to Jake <span class="text-gradient">at your own pace.</span>
+                </h1>
+
+                <p class="text-lg sm:text-xl text-text-secondary leading-relaxed max-w-2xl mx-auto">
+                    Side-by-side translations from Make, Just, Taskfile, Bash, Mage, Invoke, and Doit—plus native <code class="text-jake">--external</code> interop so you never need a big-bang rewrite.
+                </p>
+            </div>
+        </div>
+    </section>
+
+    <!-- Migration Guides Grid -->
+    <section class="py-20 sm:py-24">
+        <div class="max-w-6xl mx-auto px-5 sm:px-6">
+            <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-12">
+                <div class="space-y-2">
+                    <div class="eyebrow text-jake">7 Guides</div>
+                    <h2 class="display-section font-bold text-text-primary">Choose your current tool</h2>
+                </div>
+                <p class="text-sm text-text-secondary max-w-sm">
+                    Every guide includes syntax tables, complete before/after files, and CLI equivalents.
+                </p>
+            </div>
+
+            <div class="grid md:grid-cols-2 lg:grid-cols-3 gap-5">
+                {guides.map((g) => (
+                    <a
+                        href={g.slug}
+                        class="group surface-card card-interactive rounded-2xl p-6 flex flex-col justify-between gap-5"
+                    >
+                        <div class="space-y-4">
+                            <div class="flex items-center justify-between gap-2">
+                                <span class="inline-flex items-center gap-1.5 font-mono text-xs px-2.5 py-1 rounded-md border border-border bg-bg-code text-text-secondary">
+                                    <FileCode size={12} class="text-jake" />
+                                    {g.sourceFile}
+                                </span>
+                                {g.interop && (
+                                    <span class="font-mono text-[10px] uppercase tracking-wider px-2 py-0.5 rounded border border-emerald-500/30 bg-emerald-500/10 text-emerald-400">
+                                        --external
+                                    </span>
+                                )}
+                            </div>
+
+                            <div>
+                                <h3 class="text-xl font-semibold text-text-primary group-hover:text-jake transition-colors">
+                                    From {g.tool}
+                                </h3>
+                                <p class="text-sm text-text-secondary leading-relaxed mt-2">
+                                    {g.summary}
+                                </p>
+                            </div>
+
+                            <div class="rounded-lg border border-border bg-bg-code px-3 py-2 font-mono text-xs text-jake truncate">
+                                {g.mapping}
+                            </div>
+
+                            <ul class="space-y-2 pt-1">
+                                {g.highlights.map((h) => (
+                                    <li class="text-xs text-text-muted flex items-start gap-2">
+                                        <Check size={13} class="text-emerald-400 shrink-0 mt-0.5" />
+                                        <span>{h}</span>
+                                    </li>
+                                ))}
+                            </ul>
+                        </div>
+
+                        <div class="pt-4 border-t border-border flex items-center justify-between text-sm font-medium text-text-secondary group-hover:text-jake transition-colors">
+                            <span>Read {g.tool} guide</span>
+                            <ArrowRight size={15} class="transition-transform group-hover:translate-x-0.5" />
+                        </div>
+                    </a>
+                ))}
+            </div>
+        </div>
+    </section>
+
+    <!-- Gradual Migration Spotlight -->
+    <section class="py-20 sm:py-24 border-t border-border bg-bg-secondary/50">
+        <div class="max-w-6xl mx-auto px-5 sm:px-6">
+            <div class="flex flex-col md:flex-row md:items-end justify-between gap-6 mb-12">
+                <div class="space-y-3 max-w-2xl">
+                    <div class="eyebrow text-jake">Zero-Risk Rollout</div>
+                    <h2 class="display-section font-bold text-text-primary">
+                        Migrate one target at a time.
+                    </h2>
+                    <p class="text-text-secondary">
+                        Drop a <code class="text-text-primary">Jakefile</code> beside your existing <code class="text-text-primary">Makefile</code> or <code class="text-text-primary">justfile</code>. Jake discovers legacy targets automatically under <code class="text-jake">make.*</code> and <code class="text-jake">just.*</code>.
+                    </p>
+                </div>
+                <a
+                    href="/docs/external-build-systems"
+                    class="inline-flex items-center gap-2 text-sm font-medium text-jake hover:text-white transition-colors shrink-0"
+                >
+                    External Build Systems Docs
+                    <ArrowRight size={15} />
+                </a>
+            </div>
+
+            <div class="grid lg:grid-cols-2 gap-6">
+                <CodeWindow
+                    title="jake --external"
+                    kind="terminal"
+                    badge="Auto-discovered"
+                    code={interopTerminal}
+                />
+                <CodeWindow
+                    title="Jakefile"
+                    kind="file"
+                    badge="Incremental"
+                    highlighted={true}
+                    code={interopJakefile}
+                />
+            </div>
+        </div>
+    </section>
+
+    <!-- CTA -->
+    <section class="py-24 border-t border-border zenith-glow">
+        <div class="max-w-3xl mx-auto px-5 sm:px-6 text-center space-y-8">
+            <div class="space-y-3">
+                <h2 class="display-section font-bold text-text-primary">Start with jake init</h2>
+                <p class="text-lg text-text-secondary">
+                    Install Jake, scaffold a starter file, and move recipes over as you go.
+                </p>
+            </div>
+
+            <InstallBar compact={true} idPrefix="migrate-install" />
+
+            <div class="flex flex-wrap justify-center gap-3">
+                <a
+                    href="/docs/quick-start"
+                    class="inline-flex items-center gap-2 bg-jake hover:bg-jake-dark text-white px-6 py-3 rounded-lg text-sm font-semibold transition-colors glow"
+                >
+                    Quick Start
+                    <ArrowRight size={16} />
+                </a>
+                <a
+                    href="/cookbook"
+                    class="inline-flex items-center gap-2 border border-border-light bg-bg-secondary hover:bg-bg-tertiary text-text-primary px-6 py-3 rounded-lg text-sm font-medium transition-colors"
+                >
+                    Browse Cookbook
+                </a>
+            </div>
+        </div>
+    </section>
+</BaseLayout>
