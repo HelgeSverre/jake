@@ -16,7 +16,8 @@ import {
     Zap,
     Globe,
     Layout,
-    Terminal,
+    Copy,
+    Check,
 } from "lucide-astro";
 
 type Category = "builds" | "devops" | "web" | "git";
@@ -271,7 +272,7 @@ const recipes: Array<{
 
     <!-- Scaffold Callout -->
     <section class="py-20 border-t border-border bg-bg-secondary/50 zenith-glow">
-        <div class="max-w-5xl mx-auto px-5 sm:px-6">
+        <div class="max-w-6xl mx-auto px-5 sm:px-6">
             <div class="surface-card top-hairline rounded-2xl p-8 sm:p-10 flex flex-col lg:flex-row items-start lg:items-center justify-between gap-8">
                 <div class="space-y-3 max-w-xl">
                     <div class="eyebrow text-jake">Instant Starter</div>
@@ -279,28 +280,37 @@ const recipes: Array<{
                         Generate a Jakefile from the CLI
                     </h2>
                     <p class="text-sm sm:text-base text-text-secondary leading-relaxed">
-                        Run <code class="text-jake">jake init</code> to scaffold a starter Jakefile tailored to your stack, then customize it with directives from the cookbook.
+                        Run <code class="text-jake">jake init</code> to scaffold a starter Jakefile tailored to your stack, then customize it with recipes from the cookbook.
                     </p>
                 </div>
 
-                <div class="w-full lg:w-auto space-y-4">
-                    <div class="rounded-xl border border-border-light bg-bg-code px-4 py-3 font-mono text-xs sm:text-sm flex items-center gap-2.5">
-                        <Terminal size={14} class="text-jake shrink-0" />
-                        <code><span class="text-text-muted">$</span> jake init -t rust</code>
+                <div class="w-full lg:w-auto lg:shrink-0 space-y-3">
+                    <div class="rounded-xl border border-border-light bg-bg-code px-4 py-2.5 font-mono text-xs sm:text-sm flex items-center justify-between gap-4">
+                        <code class="whitespace-nowrap"><span class="text-jake select-none mr-2">$</span><span class="text-text-primary">jake init -t rust</span></code>
+                        <button
+                            type="button"
+                            data-copy-init
+                            aria-label="Copy jake init command"
+                            class="shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-border bg-bg-secondary hover:border-border-light hover:text-text-primary text-text-secondary text-xs font-sans font-medium transition-colors cursor-pointer"
+                        >
+                            <Copy size={12} data-init-copy-icon />
+                            <Check size={12} class="hidden text-emerald-400" data-init-check-icon />
+                            <span data-init-copy-label>Copy</span>
+                        </button>
                     </div>
-                    <div class="flex flex-wrap gap-3">
+                    <div class="grid grid-cols-2 gap-3">
                         <a
                             href="/docs/quick-start"
-                            class="inline-flex items-center gap-2 bg-jake hover:bg-jake-dark text-white px-5 py-2.5 rounded-lg text-sm font-semibold transition-colors glow"
+                            class="inline-flex items-center justify-center gap-2 whitespace-nowrap bg-jake hover:bg-jake-dark text-white px-5 py-2.5 rounded-lg text-sm font-semibold transition-colors glow"
                         >
                             Quick Start
                             <ArrowRight size={15} />
                         </a>
                         <a
                             href="/reference/directives"
-                            class="inline-flex items-center gap-2 border border-border-light bg-bg-secondary hover:bg-bg-tertiary text-text-primary px-5 py-2.5 rounded-lg text-sm font-medium transition-colors"
+                            class="inline-flex items-center justify-center whitespace-nowrap border border-border-light bg-bg-secondary hover:bg-bg-tertiary text-text-primary px-5 py-2.5 rounded-lg text-sm font-medium transition-colors"
                         >
-                            Directives Reference
+                            Directives
                         </a>
                     </div>
                 </div>
@@ -309,6 +319,27 @@ const recipes: Array<{
     </section>
 
     <script>
+        const initCopyBtn = document.querySelector<HTMLButtonElement>("[data-copy-init]");
+        if (initCopyBtn) {
+            const copyIcon = initCopyBtn.querySelector<SVGElement>("[data-init-copy-icon]");
+            const checkIcon = initCopyBtn.querySelector<SVGElement>("[data-init-check-icon]");
+            const label = initCopyBtn.querySelector<HTMLElement>("[data-init-copy-label]");
+            let timer: number | undefined;
+            initCopyBtn.addEventListener("click", async () => {
+                try {
+                    await navigator.clipboard.writeText("jake init -t rust");
+                    copyIcon?.classList.add("hidden");
+                    checkIcon?.classList.remove("hidden");
+                    if (label) label.textContent = "Copied";
+                    window.clearTimeout(timer);
+                    timer = window.setTimeout(() => {
+                        copyIcon?.classList.remove("hidden");
+                        checkIcon?.classList.add("hidden");
+                        if (label) label.textContent = "Copy";
+                    }, 1800);
+                } catch {}
+            });
+        }
         document.querySelectorAll<HTMLElement>("[data-cookbook]").forEach((root) => {
             const buttons = root.querySelectorAll<HTMLButtonElement>("[data-cookbook-filter]");
             const cards = root.querySelectorAll<HTMLElement>("[data-cookbook-card]");
