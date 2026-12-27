@@ -121,10 +121,12 @@ pub fn waitForChild(child: *std.process.Child, signal_slot: *usize, running: ?*s
         running: *std.atomic.Value(bool),
         id: std.process.Child.Id,
         done: std.atomic.Value(bool) = .init(false),
+        wake_event: std.Thread.ResetEvent = .{},
 
         fn run(monitor: *@This()) void {
             while (!monitor.done.load(.acquire)) {
                 if (!monitor.running.load(.acquire)) {
+                    if (monitor.done.load(.acquire)) return;
                     if (builtin.os.tag == .windows) {
                         std.os.windows.TerminateProcess(monitor.id, 1) catch {};
                     } else if (enabled) {
@@ -132,7 +134,7 @@ pub fn waitForChild(child: *std.process.Child, signal_slot: *usize, running: ?*s
                     }
                     return;
                 }
-                std.Thread.sleep(10 * std.time.ns_per_ms);
+                monitor.wake_event.timedWait(10 * std.time.ns_per_ms) catch {};
             }
         }
     };
@@ -153,10 +155,12 @@ pub fn waitForChild(child: *std.process.Child, signal_slot: *usize, running: ?*s
     };
     defer {
         monitor.done.store(true, .release);
+        monitor.wake_event.set();
         thread.join();
     }
     const term = try child.wait();
     monitor.done.store(true, .release);
+    monitor.wake_event.set();
     untrack(signal_slot);
     return term;
 }

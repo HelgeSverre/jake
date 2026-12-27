@@ -63,8 +63,8 @@ pub fn findSimilarRecipes(
     defer matches.deinit(allocator);
 
     for (recipes) |*recipe| {
-        // Skip private recipes
-        if (recipe.name.len > 0 and recipe.name[0] == '_') continue;
+        // Skip hidden / private recipes (including `@hidden`, `_name`, and `ns._name`)
+        if (recipe.isPrivate()) continue;
 
         // Check main recipe name
         const dist = levenshteinDistance(target, recipe.name);
@@ -200,6 +200,35 @@ test "formatSuggestion truncates at 3" {
     const suggestions = [_][]const u8{ "a", "b", "c", "d", "e" };
     const result = formatSuggestion(&buf, &suggestions);
     try testing.expectEqualStrings("Did you mean: a, b, c, ...?\n", result);
+}
+
+test "findSimilarRecipes skips hidden and namespaced private recipes" {
+    const parser_mod = @import("../frontend/parser.zig");
+    const lexer_mod = @import("../frontend/lexer.zig");
+    const source =
+        \\@hidden
+        \\task secret:
+        \\    echo "hidden"
+        \\
+        \\task _priv:
+        \\    echo "priv"
+        \\
+        \\task build:
+        \\    echo "ok"
+    ;
+    var lex = lexer_mod.Lexer.init(source);
+    var p = parser_mod.Parser.init(testing.allocator, &lex);
+    var jf = try p.parseJakefile();
+    defer jf.deinit(testing.allocator);
+
+    const hidden_matches = try findSimilarRecipes(testing.allocator, "secrt", jf.recipes, 2);
+    defer testing.allocator.free(hidden_matches);
+    try testing.expectEqual(@as(usize, 0), hidden_matches.len);
+
+    const pub_matches = try findSimilarRecipes(testing.allocator, "buidl", jf.recipes, 2);
+    defer testing.allocator.free(pub_matches);
+    try testing.expectEqual(@as(usize, 1), pub_matches.len);
+    try testing.expectEqualStrings("build", pub_matches[0]);
 }
 
 // ============================================================================

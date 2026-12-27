@@ -9,6 +9,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const compat = @import("../compat.zig");
 const signals = @import("signals.zig");
+const env_mod = @import("env.zig");
 const color_mod = @import("../output/color.zig");
 const system = @import("../util/system.zig");
 
@@ -43,6 +44,13 @@ pub const HookContext = struct {
 
     /// Run permission shared with the recipe owner; false means cancelled.
     cancellation_flag: ?*std.atomic.Value(bool) = null,
+    /// Optional working directory for hook commands (honors @rooted / @cd).
+    cwd: ?[]const u8 = null,
+    /// Optional Jake environment so hooks receive @dotenv and @export variables.
+    env: ?*const env_mod.Environment = null,
+    /// Optional output streaming callback (e.g. Web UI).
+    output_callback: ?*const fn (ctx: *anyopaque, line: []const u8, is_stderr: bool) void = null,
+    output_callback_ctx: ?*anyopaque = null,
 
     /// Get a variable value by name
     pub fn getVariable(self: *const HookContext, name: []const u8) ?[]const u8 {
@@ -217,8 +225,25 @@ pub const HookRunner = struct {
             &[_][]const u8{ inv.shell, inv.flag, expanded_cmd },
             self.allocator,
         );
-        child.stderr_behavior = .Inherit;
-        child.stdout_behavior = .Inherit;
+        if (context.cwd) |cwd| {
+            child.cwd = cwd;
+        }
+
+        var owned_env_map: ?std.process.EnvMap = null;
+        defer if (owned_env_map) |*map| map.deinit();
+        if (context.env) |env| {
+            owned_env_map = env.buildEnvMap(self.allocator) catch return HookError.OutOfMemory;
+            child.env_map = &owned_env_map.?;
+        }
+
+        const capture_output = context.output_callback != null and context.output_callback_ctx != null;
+        if (capture_output) {
+            child.stderr_behavior = .Pipe;
+            child.stdout_behavior = .Pipe;
+        } else {
+            child.stderr_behavior = .Inherit;
+            child.stdout_behavior = .Inherit;
+        }
 
         if (context.cancellation_flag != null and builtin.os.tag != .windows and builtin.os.tag != .wasi) {
             child.pgid = 0;
@@ -232,6 +257,74 @@ pub const HookRunner = struct {
         var signal_slot = signals.track(if (builtin.os.tag == .windows) 0 else @intCast(child.id));
         // Released right after the reap below; this only covers the error path.
         defer signals.untrack(&signal_slot);
+
+        var stdout_thread: ?std.Thread = null;
+        var stderr_thread: ?std.Thread = null;
+        defer {
+            if (stdout_thread) |t| t.join();
+            if (stderr_thread) |t| t.join();
+        }
+        if (capture_output) {
+            const DrainCtx = struct {
+                allocator: std.mem.Allocator,
+                reader: std.fs.File,
+                is_stderr: bool,
+                cb: *const fn (ctx: *anyopaque, line: []const u8, is_stderr: bool) void,
+                cb_ctx: *anyopaque,
+
+                fn run(d: @This()) void {
+                    var buf: [4096]u8 = undefined;
+                    var partial: std.ArrayListUnmanaged(u8) = .empty;
+                    defer partial.deinit(d.allocator);
+
+                    while (true) {
+                        const n = d.reader.read(&buf) catch break;
+                        if (n == 0) break;
+                        var start: usize = 0;
+                        for (buf[0..n], 0..) |c, idx| {
+                            if (c == '\n') {
+                                if (partial.items.len > 0) {
+                                    partial.appendSlice(d.allocator, buf[start..idx]) catch {};
+                                    var line = partial.items;
+                                    if (line.len > 0 and line[line.len - 1] == '\r') line = line[0 .. line.len - 1];
+                                    d.cb(d.cb_ctx, line, d.is_stderr);
+                                    partial.clearRetainingCapacity();
+                                } else {
+                                    var line = buf[start..idx];
+                                    if (line.len > 0 and line[line.len - 1] == '\r') line = line[0 .. line.len - 1];
+                                    d.cb(d.cb_ctx, line, d.is_stderr);
+                                }
+                                start = idx + 1;
+                            }
+                        }
+                        if (start < n) partial.appendSlice(d.allocator, buf[start..n]) catch {};
+                    }
+                    if (partial.items.len > 0) {
+                        var line = partial.items;
+                        if (line.len > 0 and line[line.len - 1] == '\r') line = line[0 .. line.len - 1];
+                        d.cb(d.cb_ctx, line, d.is_stderr);
+                    }
+                }
+            };
+            if (child.stdout) |out| {
+                stdout_thread = std.Thread.spawn(.{}, DrainCtx.run, .{DrainCtx{
+                    .allocator = self.allocator,
+                    .reader = out,
+                    .is_stderr = false,
+                    .cb = context.output_callback.?,
+                    .cb_ctx = context.output_callback_ctx.?,
+                }}) catch null;
+            }
+            if (child.stderr) |err_pipe| {
+                stderr_thread = std.Thread.spawn(.{}, DrainCtx.run, .{DrainCtx{
+                    .allocator = self.allocator,
+                    .reader = err_pipe,
+                    .is_stderr = true,
+                    .cb = context.output_callback.?,
+                    .cb_ctx = context.output_callback_ctx.?,
+                }}) catch null;
+            }
+        }
 
         const result = signals.waitForChild(&child, &signal_slot, context.cancellation_flag) catch |err| {
             self.printHook("{s}hook wait failed: {s}\n", .{ self.color.errPrefix(), @errorName(err) });
@@ -278,6 +371,12 @@ pub const HookRunner = struct {
 
         var i: usize = 0;
         while (i < command.len) {
+            // Escaped literal `\{{` -> `{{`
+            if (command[i] == '\\' and i + 2 < command.len and command[i + 1] == '{' and command[i + 2] == '{') {
+                try result.appendSlice(self.allocator, "{{");
+                i += 3;
+                continue;
+            }
             // Check for {{var}} pattern
             if (i + 1 < command.len and command[i] == '{' and command[i + 1] == '{') {
                 const start = i + 2;

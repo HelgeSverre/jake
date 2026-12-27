@@ -56,7 +56,14 @@ pub fn evaluate(allocator: std.mem.Allocator, call: []const u8, variables: *cons
 }
 
 fn resolveArg(arg: []const u8, variables: *const std.StringHashMap([]const u8)) []const u8 {
-    const trimmed = std.mem.trim(u8, arg, " \t\"'");
+    const trimmed = std.mem.trim(u8, arg, " \t");
+    // Preserve inner whitespace and treat quoted arguments as strict literals.
+    if (trimmed.len >= 2 and
+        ((trimmed[0] == '"' and trimmed[trimmed.len - 1] == '"') or
+            (trimmed[0] == '\'' and trimmed[trimmed.len - 1] == '\'')))
+    {
+        return trimmed[1 .. trimmed.len - 1];
+    }
     if (variables.get(trimmed)) |value| {
         return value;
     }
@@ -174,14 +181,58 @@ fn shellConfig(allocator: std.mem.Allocator) FunctionError![]const u8 {
     return path;
 }
 
-/// launch(target) - Returns the platform-specific command for opening files/URLs
+/// launch(target) - Returns the platform-specific command for opening files/URLs.
+/// Shell-quotes `target` when it contains whitespace or shell metacharacters so
+/// query strings (`&`, `?`) and spaces don't break or inject commands.
 fn launch(allocator: std.mem.Allocator, target: []const u8) FunctionError![]const u8 {
+    const quoted = shellQuoteTarget(allocator, target, builtin.os.tag) catch return FunctionError.OutOfMemory;
+    defer allocator.free(quoted);
+
     return switch (builtin.os.tag) {
-        .macos => std.fmt.allocPrint(allocator, "open {s}", .{target}),
-        .linux => std.fmt.allocPrint(allocator, "xdg-open {s}", .{target}),
-        .windows => std.fmt.allocPrint(allocator, "cmd /c start \"\" {s}", .{target}),
+        .macos => std.fmt.allocPrint(allocator, "open {s}", .{quoted}),
+        .linux => std.fmt.allocPrint(allocator, "xdg-open {s}", .{quoted}),
+        .windows => std.fmt.allocPrint(allocator, "cmd /c start \"\" {s}", .{quoted}),
         else => return FunctionError.InvalidArguments,
     } catch return FunctionError.OutOfMemory;
+}
+
+fn isSafeBareLaunchTarget(target: []const u8) bool {
+    if (target.len == 0) return false;
+    for (target) |c| {
+        const safe = std.ascii.isAlphanumeric(c) or
+            c == '.' or c == '_' or c == '/' or c == ':' or c == '-' or c == '@' or c == '+';
+        if (!safe) return false;
+    }
+    return true;
+}
+
+fn shellQuoteTarget(allocator: std.mem.Allocator, target: []const u8, os_tag: std.Target.Os.Tag) ![]u8 {
+    if (isSafeBareLaunchTarget(target)) {
+        return allocator.dupe(u8, target);
+    }
+
+    var out: std.ArrayListUnmanaged(u8) = .empty;
+    errdefer out.deinit(allocator);
+
+    if (os_tag == .windows) {
+        try out.append(allocator, '"');
+        for (target) |c| {
+            if (c == '"' or c == '%' or c == '\r' or c == '\n') continue;
+            try out.append(allocator, c);
+        }
+        try out.append(allocator, '"');
+    } else {
+        try out.append(allocator, '\'');
+        for (target) |c| {
+            if (c == '\'') {
+                try out.appendSlice(allocator, "'\\''");
+            } else {
+                try out.append(allocator, c);
+            }
+        }
+        try out.append(allocator, '\'');
+    }
+    return out.toOwnedSlice(allocator);
 }
 
 // Tests
@@ -769,4 +820,39 @@ test "function evaluation validates delimiter ordering" {
     var variables = std.StringHashMap([]const u8).init(std.testing.allocator);
     defer variables.deinit();
     try std.testing.expectError(FunctionError.InvalidArguments, evaluate(std.testing.allocator, ")uppercase(", &variables));
+}
+
+test "quoted arguments preserve inner whitespace and stay literal" {
+    const allocator = std.testing.allocator;
+    var vars = std.StringHashMap([]const u8).init(allocator);
+    defer vars.deinit();
+    try vars.put("name", "expanded");
+
+    const r1 = try evaluate(allocator, "uppercase(\" hi \")", &vars);
+    defer allocator.free(r1);
+    try std.testing.expectEqualStrings(" HI ", r1);
+
+    const r2 = try evaluate(allocator, "uppercase(\"name\")", &vars);
+    defer allocator.free(r2);
+    try std.testing.expectEqualStrings("NAME", r2);
+
+    const r3 = try evaluate(allocator, "trim(\"  hello  \")", &vars);
+    defer allocator.free(r3);
+    try std.testing.expectEqualStrings("hello", r3);
+}
+
+test "launch quotes URLs with metacharacters and spaces" {
+    const allocator = std.testing.allocator;
+    var vars = std.StringHashMap([]const u8).init(allocator);
+    defer vars.deinit();
+
+    const result = try evaluate(allocator, "launch(\"https://example.com/?a=1&b=2\")", &vars);
+    defer allocator.free(result);
+    if (builtin.os.tag == .macos) {
+        try std.testing.expectEqualStrings("open 'https://example.com/?a=1&b=2'", result);
+    } else if (builtin.os.tag == .linux) {
+        try std.testing.expectEqualStrings("xdg-open 'https://example.com/?a=1&b=2'", result);
+    } else if (builtin.os.tag == .windows) {
+        try std.testing.expectEqualStrings("cmd /c start \"\" \"https://example.com/?a=1&b=2\"", result);
+    }
 }

@@ -74,35 +74,17 @@ pub const symbols = struct {
 // ColoredText - Formattable wrapper for std.fmt
 // ============================================================================
 
-const builtin = @import("builtin");
-
-/// A text string wrapped with color codes, usable with std.fmt
+/// A text string wrapped with color codes, usable with std.fmt `{f}`
 pub const ColoredText = struct {
     prefix: []const u8,
     text: []const u8,
     suffix: []const u8,
 
-    /// Format implementation for std.fmt - outputs prefix + text + suffix
-    /// Zig 0.15+ uses 'f' specifier which calls format(writer) with just 1 arg
-    /// Zig 0.14 uses format(self, comptime fmt, options, writer) with 4 args
-    pub const format = if (builtin.zig_version.order(.{ .major = 0, .minor = 15, .patch = 0 }) == .lt)
-        // Zig 0.14 and earlier: 4-arg signature with FormatOptions
-        struct {
-            fn f(self: ColoredText, comptime _: []const u8, _: std.fmt.FormatOptions, writer: anytype) !void {
-                try writer.writeAll(self.prefix);
-                try writer.writeAll(self.text);
-                try writer.writeAll(self.suffix);
-            }
-        }.f
-    else
-        // Zig 0.15+: simplified 1-arg signature (just writer)
-        struct {
-            fn f(self: ColoredText, writer: anytype) !void {
-                try writer.writeAll(self.prefix);
-                try writer.writeAll(self.text);
-                try writer.writeAll(self.suffix);
-            }
-        }.f;
+    pub fn format(self: ColoredText, writer: anytype) !void {
+        try writer.writeAll(self.prefix);
+        try writer.writeAll(self.text);
+        try writer.writeAll(self.suffix);
+    }
 };
 
 /// Color configuration - provides ANSI codes or empty strings based on settings
@@ -237,9 +219,14 @@ pub const Style = enum {
     dim,
 };
 
-/// Initialize Color based on environment variables and TTY detection
+/// Initialize Color based on environment variables and stderr TTY detection
 pub fn init() Color {
-    return .{ .enabled = shouldUseColor() };
+    return .{ .enabled = shouldUseColorFor(compat.getStdErr()) };
+}
+
+/// Initialize Color based on environment variables and stdout TTY detection
+pub fn initForStdout() Color {
+    return .{ .enabled = shouldUseColorFor(compat.getStdOut()) };
 }
 
 /// Create a Color with explicit enabled state (for testing)
@@ -247,9 +234,14 @@ pub fn withEnabled(enabled: bool) Color {
     return .{ .enabled = enabled };
 }
 
-/// Determine if color output should be enabled
+/// Determine if color output should be enabled for stderr
 /// Priority: NO_COLOR > CLICOLOR_FORCE > CLICOLOR > TTY detection
 pub fn shouldUseColor() bool {
+    return shouldUseColorFor(compat.getStdErr());
+}
+
+/// Determine if color output should be enabled for a specific output stream
+pub fn shouldUseColorFor(file: std.fs.File) bool {
     // NO_COLOR takes precedence - any value (including empty) disables color
     // per https://no-color.org/
     if (compat.getenv("NO_COLOR")) |_| return false;
@@ -264,8 +256,8 @@ pub fn shouldUseColor() bool {
         if (v.len > 0 and v[0] == '0') return false;
     }
 
-    // Default: enable if stderr is TTY
-    return compat.getStdErr().isTty();
+    // Default: enable if target stream is a TTY
+    return file.isTty();
 }
 
 // ============================================================================

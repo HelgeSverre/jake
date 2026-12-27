@@ -28,99 +28,96 @@ pub const Glob = struct {
     }
 };
 
-/// Check if a path matches a glob pattern
+/// Check if a path matches a glob pattern in O(P * S) time without exponential backtracking.
 pub fn match(pattern: []const u8, path: []const u8) bool {
-    return matchImpl(pattern, path, 0, 0);
-}
+    const row_len = path.len + 1;
+    var stack_cur: [4097]bool = undefined;
+    var stack_next: [4097]bool = undefined;
 
-fn matchImpl(pattern: []const u8, path: []const u8, p_start: usize, s_start: usize) bool {
-    var p_idx = p_start;
-    var s_idx = s_start;
+    var heap_buf: ?[]bool = null;
+    defer if (heap_buf) |buf| std.heap.page_allocator.free(buf);
 
+    var cur: []bool = undefined;
+    var next: []bool = undefined;
+    if (row_len <= stack_cur.len) {
+        cur = stack_cur[0..row_len];
+        next = stack_next[0..row_len];
+    } else {
+        const buf = std.heap.page_allocator.alloc(bool, row_len * 2) catch return false;
+        heap_buf = buf;
+        cur = buf[0..row_len];
+        next = buf[row_len .. row_len * 2];
+    }
+
+    @memset(cur, false);
+    cur[0] = true;
+
+    var p_idx: usize = 0;
     while (p_idx < pattern.len) {
-        if (pattern[p_idx] == '*') {
-            // Check for **
-            if (p_idx + 1 < pattern.len and pattern[p_idx + 1] == '*') {
-                // ** - matches anything including /
-                p_idx += 2;
+        @memset(next, false);
 
-                // Skip trailing / after ** if present
+        if (pattern[p_idx] == '*') {
+            if (p_idx + 1 < pattern.len and pattern[p_idx + 1] == '*') {
+                // ** matches zero or more of any character (including '/')
+                p_idx += 2;
                 if (p_idx < pattern.len and pattern[p_idx] == '/') {
                     p_idx += 1;
                 }
-
-                // If ** is at the end, match everything
-                if (p_idx >= pattern.len) {
-                    return true;
+                next[0] = cur[0];
+                var j: usize = 1;
+                while (j < row_len) : (j += 1) {
+                    next[j] = cur[j] or next[j - 1];
                 }
-
-                // Try matching the rest of the pattern at every position
-                var i = s_idx;
-                while (i <= path.len) : (i += 1) {
-                    if (matchImpl(pattern, path, p_idx, i)) {
-                        return true;
-                    }
-                }
-                return false;
             } else {
-                // * - matches anything except /
+                // * matches zero or more non-'/' characters
                 p_idx += 1;
-
-                // If * is at the end, match until /
-                if (p_idx >= pattern.len) {
-                    // Check no / in remainder
-                    while (s_idx < path.len) : (s_idx += 1) {
-                        if (path[s_idx] == '/') return false;
-                    }
-                    return true;
+                next[0] = cur[0];
+                var j: usize = 1;
+                while (j < row_len) : (j += 1) {
+                    next[j] = cur[j] or (path[j - 1] != '/' and next[j - 1]);
                 }
-
-                // Try matching the rest of the pattern at every position (not crossing /)
-                var i = s_idx;
-                while (i <= path.len) : (i += 1) {
-                    if (i > s_idx and path[i - 1] == '/') break;
-                    if (matchImpl(pattern, path, p_idx, i)) {
-                        return true;
-                    }
-                }
-                return false;
             }
         } else if (pattern[p_idx] == '?') {
-            // ? - matches single character except /
-            if (s_idx >= path.len or path[s_idx] == '/') {
-                return false;
-            }
             p_idx += 1;
-            s_idx += 1;
+            var j: usize = 1;
+            while (j < row_len) : (j += 1) {
+                next[j] = cur[j - 1] and path[j - 1] != '/';
+            }
         } else if (pattern[p_idx] == '[') {
-            // Character class
-            if (s_idx >= path.len) {
-                return false;
+            const end_idx = charClassEndIdx(pattern, p_idx);
+            var j: usize = 1;
+            while (j < row_len) : (j += 1) {
+                if (cur[j - 1] and path[j - 1] != '/') {
+                    if (matchCharClass(pattern, p_idx, path[j - 1]).matched) {
+                        next[j] = true;
+                    }
+                }
             }
-
-            const char = path[s_idx];
-            if (char == '/') {
-                return false; // [ ] never matches /
-            }
-
-            const class_result = matchCharClass(pattern, p_idx, char);
-            if (!class_result.matched) {
-                return false;
-            }
-            p_idx = class_result.end_idx;
-            s_idx += 1;
+            p_idx = end_idx;
         } else {
-            // Literal character
-            if (s_idx >= path.len or pattern[p_idx] != path[s_idx]) {
-                return false;
-            }
+            const expected = pattern[p_idx];
             p_idx += 1;
-            s_idx += 1;
+            var j: usize = 1;
+            while (j < row_len) : (j += 1) {
+                next[j] = cur[j - 1] and path[j - 1] == expected;
+            }
         }
+
+        const tmp = cur;
+        cur = next;
+        next = tmp;
     }
 
-    // Pattern exhausted, check if path is also exhausted
-    return s_idx >= path.len;
+    return cur[path.len];
+}
+
+fn charClassEndIdx(pattern: []const u8, start: usize) usize {
+    var idx = start + 1;
+    if (idx < pattern.len and (pattern[idx] == '!' or pattern[idx] == '^')) idx += 1;
+    if (idx < pattern.len and pattern[idx] == ']') idx += 1;
+    while (idx < pattern.len and pattern[idx] != ']') : (idx += 1) {}
+    if (idx < pattern.len and pattern[idx] == ']') idx += 1;
+    return idx;
 }
 
 const CharClassResult = struct {
@@ -231,7 +228,8 @@ fn parsePattern(pattern: []const u8) ParsedPattern {
 
         if (last_slash) |slash_idx| {
             return .{
-                .base = pattern[0..slash_idx],
+                // Preserve root "/" for root-anchored patterns like "/*.zig"
+                .base = if (slash_idx == 0) "/" else pattern[0..slash_idx],
                 .glob_part = pattern[slash_idx + 1 ..],
             };
         } else {
@@ -272,29 +270,20 @@ fn walkAndMatch(
 
         if (entry.kind == .directory) {
             if (is_recursive) {
-                // For **, we need to recurse and also try matching
                 var sub_dir = dir.openDir(entry.name, .{ .iterate = true }) catch continue;
                 defer sub_dir.close();
 
-                // Try matching the directory itself (for patterns like **/foo)
-                if (match(glob_pattern, rel_path)) {
-                    const path_copy = try allocator.dupe(u8, full_path);
-                    try result.append(allocator, path_copy);
-                }
-
-                // Recurse into subdirectory
-                try walkAndMatchRecursive(allocator, sub_dir, full_path, glob_pattern, result);
+                // Recurse into subdirectory, tracking relative path from glob root
+                try walkAndMatchRecursive(allocator, sub_dir, full_path, rel_path, glob_pattern, result);
             } else {
                 // Check if we should recurse based on pattern
                 const next_part = getNextPatternPart(glob_pattern);
-                if (next_part.is_literal and std.mem.eql(u8, next_part.part, entry.name)) {
-                    // This directory matches the next literal part
-                    var sub_dir = dir.openDir(entry.name, .{ .iterate = true }) catch continue;
-                    defer sub_dir.close();
-                    try walkAndMatch(allocator, sub_dir, full_path, next_part.rest, result);
-                } else if (!next_part.is_literal) {
-                    // Pattern part, try to match and recurse
-                    if (matchPart(next_part.part, entry.name)) {
+                if (next_part.rest.len > 0) {
+                    if (next_part.is_literal and std.mem.eql(u8, next_part.part, entry.name)) {
+                        var sub_dir = dir.openDir(entry.name, .{ .iterate = true }) catch continue;
+                        defer sub_dir.close();
+                        try walkAndMatch(allocator, sub_dir, full_path, next_part.rest, result);
+                    } else if (!next_part.is_literal and matchPart(next_part.part, entry.name)) {
                         var sub_dir = dir.openDir(entry.name, .{ .iterate = true }) catch continue;
                         defer sub_dir.close();
                         try walkAndMatch(allocator, sub_dir, full_path, next_part.rest, result);
@@ -305,6 +294,7 @@ fn walkAndMatch(
             // It's a file, check if it matches the pattern
             if (match(glob_pattern, rel_path)) {
                 const path_copy = try allocator.dupe(u8, full_path);
+                errdefer allocator.free(path_copy);
                 try result.append(allocator, path_copy);
             }
         }
@@ -315,6 +305,7 @@ fn walkAndMatchRecursive(
     allocator: std.mem.Allocator,
     dir: std.fs.Dir,
     base_path: []const u8,
+    rel_prefix: []const u8,
     glob_pattern: []const u8,
     result: *std.ArrayListUnmanaged([]const u8),
 ) !void {
@@ -323,39 +314,23 @@ fn walkAndMatchRecursive(
         const full_path = try buildPath(allocator, base_path, entry.name);
         defer allocator.free(full_path);
 
-        // For **, calculate the relative path from the original base
-        const rel_path = getRelativePath(full_path, glob_pattern);
+        const rel_path = try buildPath(allocator, rel_prefix, entry.name);
+        defer allocator.free(rel_path);
 
         if (entry.kind == .directory) {
-            // Try matching the directory path
-            if (match(glob_pattern, rel_path)) {
-                const path_copy = try allocator.dupe(u8, full_path);
-                try result.append(allocator, path_copy);
-            }
-
-            // Always recurse for **
+            // Always recurse for **, without emitting directories as file matches
             var sub_dir = dir.openDir(entry.name, .{ .iterate = true }) catch continue;
             defer sub_dir.close();
-            try walkAndMatchRecursive(allocator, sub_dir, full_path, glob_pattern, result);
+            try walkAndMatchRecursive(allocator, sub_dir, full_path, rel_path, glob_pattern, result);
         } else {
-            // Match file against pattern
+            // Match file's full relative path against pattern (e.g. **/sub/*.zig)
             if (match(glob_pattern, rel_path)) {
                 const path_copy = try allocator.dupe(u8, full_path);
+                errdefer allocator.free(path_copy);
                 try result.append(allocator, path_copy);
             }
         }
     }
-}
-
-fn getRelativePath(full_path: []const u8, pattern: []const u8) []const u8 {
-    _ = pattern;
-    // Find the part after the base
-    if (std.mem.lastIndexOf(u8, full_path, "/")) |idx| {
-        // Get everything after the original base
-        // For now, just return the last component
-        return full_path[idx + 1 ..];
-    }
-    return full_path;
 }
 
 const PatternPart = struct {
@@ -401,6 +376,9 @@ fn matchPart(pattern: []const u8, name: []const u8) bool {
 fn buildPath(allocator: std.mem.Allocator, base: []const u8, name: []const u8) ![]const u8 {
     if (base.len == 0) {
         return allocator.dupe(u8, name);
+    }
+    if (base[base.len - 1] == '/') {
+        return std.fmt.allocPrint(allocator, "{s}{s}", .{ base, name });
     }
     return std.fmt.allocPrint(allocator, "{s}/{s}", .{ base, name });
 }
@@ -508,6 +486,50 @@ test "parsePattern" {
     const p3 = parsePattern("a/b/c/*.txt");
     try std.testing.expectEqualStrings("a/b/c", p3.base);
     try std.testing.expectEqualStrings("*.txt", p3.glob_part);
+
+    const p4 = parsePattern("/*.zig");
+    try std.testing.expectEqualStrings("/", p4.base);
+    try std.testing.expectEqualStrings("*.zig", p4.glob_part);
+}
+
+test "expandGlob matches multi-segment recursive patterns and omits directories" {
+    var tmp_dir = std.testing.tmpDir(.{});
+    defer tmp_dir.cleanup();
+
+    const old_cwd = try std.fs.cwd().realpathAlloc(std.testing.allocator, ".");
+    defer std.testing.allocator.free(old_cwd);
+    const tmp_path = try tmp_dir.dir.realpathAlloc(std.testing.allocator, ".");
+    defer std.testing.allocator.free(tmp_path);
+
+    try std.posix.chdir(tmp_path);
+    defer std.posix.chdir(old_cwd) catch {};
+
+    try std.fs.cwd().makePath("pkg/tests");
+    try std.fs.cwd().makePath("pkg/other");
+    try std.fs.cwd().writeFile(.{ .sub_path = "pkg/tests/a.zig", .data = "a" });
+    try std.fs.cwd().writeFile(.{ .sub_path = "pkg/other/b.zig", .data = "b" });
+
+    // Multi-segment pattern after ** must match nested subdirectory
+    const test_matches = try expandGlob(std.testing.allocator, "**/tests/*.zig");
+    defer {
+        for (test_matches) |m| std.testing.allocator.free(m);
+        std.testing.allocator.free(test_matches);
+    }
+    try std.testing.expectEqual(@as(usize, 1), test_matches.len);
+    try std.testing.expectEqualStrings("pkg/tests/a.zig", test_matches[0]);
+
+    // ** must not emit directory entries (which would fail openFile/read on Linux)
+    const all_matches = try expandGlob(std.testing.allocator, "pkg/**");
+    defer {
+        for (all_matches) |m| std.testing.allocator.free(m);
+        std.testing.allocator.free(all_matches);
+    }
+    try std.testing.expectEqual(@as(usize, 2), all_matches.len);
+}
+
+test "match handles pathological multi-star patterns in polynomial time" {
+    try std.testing.expect(!match("*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*b", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"));
+    try std.testing.expect(!match("**a**a**a**a**a**a**a**a**a**a**b", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"));
 }
 
 test "expandGlob works relative to current directory" {

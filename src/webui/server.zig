@@ -435,7 +435,7 @@ pub const WebUIServer = struct {
             try serveStatic(conn.stream, "application/javascript; charset=utf-8", js_content);
         } else if (std.mem.eql(u8, path, "/favicon.ico")) {
             try serveFavicon(conn.stream);
-        } else if (std.mem.startsWith(u8, path, "/api/")) {
+        } else if (std.mem.eql(u8, path, "/api/status")) {
             try serveJSON(conn.stream, "{\"status\":\"ok\"}");
         } else {
             try serve404(conn.stream);
@@ -444,7 +444,9 @@ pub const WebUIServer = struct {
 
     fn handleWebSocketUpgrade(self: *WebUIServer, conn: std.net.Server.Connection, request: []const u8) !void {
         // Idle WebSockets may wait indefinitely; shutdown wakes the reader.
+        // Bound send timeouts so a stalled client cannot block broadcasts forever.
         try setSocketTimeout(conn.stream, std.posix.SO.RCVTIMEO, 0);
+        setSocketTimeout(conn.stream, std.posix.SO.SNDTIMEO, 2000) catch {};
         // Find Sec-WebSocket-Key header
         const key = findHeader(request, "Sec-WebSocket-Key") orelse return error.MissingWebSocketKey;
 
@@ -501,20 +503,46 @@ pub const WebUIServer = struct {
         frame_thread.detach();
     }
 
-    /// Thread function for handling WebSocket frames
+    /// Thread function for handling WebSocket frames (supports fragmented text frames)
     fn handleWebSocketFramesThread(self: *WebUIServer, client: *WebSocketClient) void {
         defer self.removeClient(client);
 
+        var frag_buf: std.ArrayListUnmanaged(u8) = .empty;
+        defer frag_buf.deinit(self.allocator);
+        var in_text_fragment = false;
+        const max_message_size: usize = 16 * 1024 * 1024;
+
         while (self.isRunning()) {
-            const frame = client.readFrame() catch break;
+            const frame = client.readClientFrame() catch break;
             defer if (frame.payload.len > 0) self.allocator.free(frame.payload);
 
             switch (frame.opcode) {
                 .text => {
-                    // Parse JSON command from client
-                    self.handleClientCommand(client, frame.payload);
+                    if (frame.fin and !in_text_fragment) {
+                        self.handleClientCommand(client, frame.payload);
+                    } else if (!frame.fin and !in_text_fragment) {
+                        frag_buf.clearRetainingCapacity();
+                        frag_buf.appendSlice(self.allocator, frame.payload) catch break;
+                        in_text_fragment = true;
+                    } else {
+                        break; // Protocol error: interleaved text frame during fragmentation
+                    }
                 },
-                .ping => client.sendPong(frame.payload) catch break,
+                .continuation => {
+                    if (!in_text_fragment) break;
+                    if (frag_buf.items.len + frame.payload.len > max_message_size) break;
+                    frag_buf.appendSlice(self.allocator, frame.payload) catch break;
+                    if (frame.fin) {
+                        in_text_fragment = false;
+                        self.handleClientCommand(client, frag_buf.items);
+                        frag_buf.clearRetainingCapacity();
+                    }
+                },
+                .ping => {
+                    // RFC 6455 section 5.5: control frame payload must be <= 125 bytes
+                    if (frame.payload.len > 125) break;
+                    client.sendPong(frame.payload) catch break;
+                },
                 .close => break,
                 else => {},
             }
@@ -648,13 +676,18 @@ pub const WebUIServer = struct {
 
         const confirm_id = self.next_confirm_id;
         self.next_confirm_id += 1;
-        self.pending_confirm = .{
+        const pending_snapshot = PendingConfirm{
             .id = confirm_id,
             .task_name = task_name,
             .message = message,
         };
+        self.pending_confirm = pending_snapshot;
 
-        self.broadcastPendingConfirmLocked();
+        // Release confirm_mutex before acquiring self.mutex + writing to sockets
+        // so lock ordering never nests confirm_mutex -> mutex across blocking I/O.
+        self.confirm_mutex.unlock();
+        self.broadcastPendingConfirm(pending_snapshot);
+        self.confirm_mutex.lock();
 
         while (true) {
             if (self.pending_confirm) |pending| {
@@ -823,13 +856,6 @@ pub const WebUIServer = struct {
         } });
     }
 
-    /// Broadcasts never destroy a connection retained by its reader.
-    fn broadcastJson(self: *WebUIServer, json: []const u8) void {
-        self.mutex.lock();
-        defer self.mutex.unlock();
-        for (self.clients.items) |client| client.sendText(json) catch client.shutdown();
-    }
-
     /// Called only by the connection owner, after it stops reading/writing.
     fn removeClient(self: *WebUIServer, client: *WebSocketClient) void {
         self.mutex.lock();
@@ -892,19 +918,18 @@ pub const WebUIServer = struct {
 
     fn sendPendingConfirm(self: *WebUIServer, client: *WebSocketClient) void {
         self.confirm_mutex.lock();
-        defer self.confirm_mutex.unlock();
+        const maybe_pending = self.pending_confirm;
+        self.confirm_mutex.unlock();
 
-        if (self.pending_confirm) |pending| {
+        if (maybe_pending) |pending| {
             self.sendConfirmMessage(client, pending) catch {};
         }
     }
 
-    fn broadcastPendingConfirmLocked(self: *WebUIServer) void {
-        if (self.pending_confirm) |pending| {
-            self.mutex.lock();
-            defer self.mutex.unlock();
-            for (self.clients.items) |client| self.sendConfirmMessage(client, pending) catch client.shutdown();
-        }
+    fn broadcastPendingConfirm(self: *WebUIServer, pending: PendingConfirm) void {
+        self.mutex.lock();
+        defer self.mutex.unlock();
+        for (self.clients.items) |client| self.sendConfirmMessage(client, pending) catch client.shutdown();
     }
 
     fn sendConfirmMessage(self: *WebUIServer, client: *WebSocketClient, pending: PendingConfirm) !void {
@@ -988,26 +1013,48 @@ fn isAllowedOrigin(origin_raw: []const u8, port: u16) bool {
     return isAllowedHost(rest, port);
 }
 
-/// Append a string to an ArrayListUnmanaged with JSON escaping
+/// Append a string to an ArrayListUnmanaged with JSON escaping and UTF-8
+/// sanitization (replaces invalid UTF-8 bytes with U+FFFD so binary command
+/// output cannot cause browsers to close the WebSocket with code 1007).
 fn appendJsonEscaped(allocator: std.mem.Allocator, list: *std.ArrayListUnmanaged(u8), str: []const u8) !void {
-    for (str) |c| {
-        switch (c) {
-            '"' => try list.appendSlice(allocator, "\\\""),
-            '\\' => try list.appendSlice(allocator, "\\\\"),
-            '\n' => try list.appendSlice(allocator, "\\n"),
-            '\r' => try list.appendSlice(allocator, "\\r"),
-            '\t' => try list.appendSlice(allocator, "\\t"),
-            else => {
-                if (c < 0x20) {
-                    // Control character - encode as \u00XX
-                    try list.appendSlice(allocator, "\\u00");
-                    const hex = "0123456789abcdef";
-                    try list.append(allocator, hex[c >> 4]);
-                    try list.append(allocator, hex[c & 0x0F]);
-                } else {
-                    try list.append(allocator, c);
-                }
-            },
+    const replacement = "\xef\xbf\xbd"; // U+FFFD
+    var i: usize = 0;
+    while (i < str.len) {
+        const c = str[i];
+        if (c < 0x80) {
+            switch (c) {
+                '"' => try list.appendSlice(allocator, "\\\""),
+                '\\' => try list.appendSlice(allocator, "\\\\"),
+                '\n' => try list.appendSlice(allocator, "\\n"),
+                '\r' => try list.appendSlice(allocator, "\\r"),
+                '\t' => try list.appendSlice(allocator, "\\t"),
+                else => {
+                    if (c < 0x20) {
+                        try list.appendSlice(allocator, "\\u00");
+                        const hex = "0123456789abcdef";
+                        try list.append(allocator, hex[c >> 4]);
+                        try list.append(allocator, hex[c & 0x0F]);
+                    } else {
+                        try list.append(allocator, c);
+                    }
+                },
+            }
+            i += 1;
+        } else {
+            const seq_len = std.unicode.utf8ByteSequenceLength(c) catch {
+                try list.appendSlice(allocator, replacement);
+                i += 1;
+                continue;
+            };
+            if (i + seq_len <= str.len) {
+                if (std.unicode.utf8Decode(str[i .. i + seq_len])) |_| {
+                    try list.appendSlice(allocator, str[i .. i + seq_len]);
+                    i += seq_len;
+                    continue;
+                } else |_| {}
+            }
+            try list.appendSlice(allocator, replacement);
+            i += 1;
         }
     }
 }
@@ -1327,12 +1374,24 @@ pub const WebSocketClient = struct {
         self.stream.close();
     }
 
+    /// Read a WebSocket frame from a client (RFC 6455 section 5.1 requires masking).
+    pub fn readClientFrame(self: *WebSocketClient) !WebSocketFrame {
+        return self.readFrameInternal(true);
+    }
+
+    /// Read a WebSocket frame without requiring masking (used for server-sent frames in tests).
     pub fn readFrame(self: *WebSocketClient) !WebSocketFrame {
+        return self.readFrameInternal(false);
+    }
+
+    fn readFrameInternal(self: *WebSocketClient, require_mask: bool) !WebSocketFrame {
         var header: [2]u8 = undefined;
         try readExact(self.stream, &header);
 
+        const fin = (header[0] & 0x80) != 0;
         const opcode: WebSocketOpcode = @enumFromInt(header[0] & 0x0F);
         const masked = (header[1] & 0x80) != 0;
+        if (require_mask and !masked) return error.UnmaskedClientFrame;
         var payload_len: u64 = header[1] & 0x7F;
 
         // Extended payload length
@@ -1375,6 +1434,7 @@ pub const WebSocketClient = struct {
         }
 
         return WebSocketFrame{
+            .fin = fin,
             .opcode = opcode,
             .payload = payload,
         };
@@ -1429,6 +1489,7 @@ const WebSocketOpcode = enum(u4) {
 };
 
 const WebSocketFrame = struct {
+    fin: bool = true,
     opcode: WebSocketOpcode,
     payload: []u8,
 };
@@ -2076,4 +2137,14 @@ test "WebUIServer rejects cross-origin WebSocket upgrades with 403" {
     var resp_buf: [256]u8 = undefined;
     const n = try client.read(&resp_buf);
     try std.testing.expect(std.mem.startsWith(u8, resp_buf[0..n], "HTTP/1.1 403 Forbidden"));
+}
+
+test "appendJsonEscaped sanitizes invalid UTF-8 bytes" {
+    var out: std.ArrayListUnmanaged(u8) = .empty;
+    defer out.deinit(std.testing.allocator);
+
+    const raw = "ok \xff\xfe café";
+    try appendJsonEscaped(std.testing.allocator, &out, raw);
+    try std.testing.expect(std.unicode.utf8ValidateSlice(out.items));
+    try std.testing.expectEqualStrings("ok \xef\xbf\xbd\xef\xbf\xbd café", out.items);
 }

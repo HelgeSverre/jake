@@ -316,11 +316,36 @@ pub const Watcher = struct {
             try self.resolvePattern(pattern);
         }
 
+        // Deduplicate resolved files so overlapping patterns do not leak keys in file_mtimes
+        try self.deduplicateResolvedFiles();
+
         // Store initial mtimes
         for (self.resolved_files.items) |file_path| {
             const mtime = self.getFileMtime(file_path) catch continue;
-            const key = try self.allocator.dupe(u8, file_path);
-            try self.file_mtimes.put(self.allocator, key, mtime);
+            if (self.file_mtimes.getPtr(file_path)) |existing| {
+                existing.* = mtime;
+            } else {
+                const key = try self.allocator.dupe(u8, file_path);
+                errdefer self.allocator.free(key);
+                try self.file_mtimes.put(self.allocator, key, mtime);
+            }
+        }
+    }
+
+    fn deduplicateResolvedFiles(self: *Watcher) !void {
+        var seen: std.StringHashMapUnmanaged(void) = .empty;
+        defer seen.deinit(self.allocator);
+
+        var i: usize = 0;
+        while (i < self.resolved_files.items.len) {
+            const file = self.resolved_files.items[i];
+            if (seen.contains(file)) {
+                self.allocator.free(file);
+                _ = self.resolved_files.swapRemove(i);
+            } else {
+                try seen.put(self.allocator, file, {});
+                i += 1;
+            }
         }
     }
 
@@ -332,8 +357,11 @@ pub const Watcher = struct {
             const files = try glob_mod.expandGlob(self.allocator, pattern);
             defer self.allocator.free(files);
 
-            for (files) |file_path| {
-                try self.resolved_files.append(self.allocator, file_path);
+            for (files, 0..) |file_path, idx| {
+                self.resolved_files.append(self.allocator, file_path) catch |err| {
+                    for (files[idx..]) |remaining| self.allocator.free(remaining);
+                    return err;
+                };
             }
         } else {
             // Direct file path - check if it exists
@@ -354,6 +382,7 @@ pub const Watcher = struct {
                 };
             }
             const duped = try self.allocator.dupe(u8, pattern);
+            errdefer self.allocator.free(duped);
             try self.resolved_files.append(self.allocator, duped);
         }
     }
@@ -393,21 +422,18 @@ pub const Watcher = struct {
             } else {
                 // New file, add to cache
                 const key = try self.allocator.dupe(u8, file_path);
+                errdefer self.allocator.free(key);
                 try self.file_mtimes.put(self.allocator, key, current_mtime);
                 return file_path;
             }
         }
 
-        // Also check for new files matching patterns
-        try self.checkForNewFiles();
-
-        return null;
+        // Also check for new files matching patterns and report them so watch rebuilds
+        return try self.checkForNewFiles();
     }
 
-    /// Check if new files matching patterns have appeared
-    fn checkForNewFiles(self: *Watcher) !void {
-        const prev_count = self.resolved_files.items.len;
-
+    /// Check if new files matching patterns have appeared; returns the first new file path
+    fn checkForNewFiles(self: *Watcher) !?[]const u8 {
         // Re-resolve patterns to find new files
         for (self.watch_patterns.items) |pattern| {
             if (std.mem.indexOfAny(u8, pattern, "*?[") != null) {
@@ -415,33 +441,22 @@ pub const Watcher = struct {
             }
         }
 
-        // Deduplicate resolved files
-        var seen: std.StringHashMapUnmanaged(void) = .empty;
-        defer seen.deinit(self.allocator);
+        try self.deduplicateResolvedFiles();
 
-        var i: usize = 0;
-        while (i < self.resolved_files.items.len) {
-            const file = self.resolved_files.items[i];
-            if (seen.contains(file)) {
-                // Duplicate, remove
-                self.allocator.free(file);
-                _ = self.resolved_files.swapRemove(i);
-            } else {
-                try seen.put(self.allocator, file, {});
-                i += 1;
-            }
-        }
-
-        // Add mtimes for new files
-        if (self.resolved_files.items.len > prev_count) {
-            for (self.resolved_files.items[prev_count..]) |file_path| {
-                if (!self.file_mtimes.contains(file_path)) {
-                    const mtime = self.getFileMtime(file_path) catch continue;
-                    const key = try self.allocator.dupe(u8, file_path);
-                    try self.file_mtimes.put(self.allocator, key, mtime);
+        // Record mtimes for any untracked files and return the first new file found
+        var first_new: ?[]const u8 = null;
+        for (self.resolved_files.items) |file_path| {
+            if (!self.file_mtimes.contains(file_path)) {
+                const mtime = self.getFileMtime(file_path) catch continue;
+                const key = try self.allocator.dupe(u8, file_path);
+                errdefer self.allocator.free(key);
+                try self.file_mtimes.put(self.allocator, key, mtime);
+                if (first_new == null) {
+                    first_new = file_path;
                 }
             }
         }
+        return first_new;
     }
 
     /// Main watch loop - watch for changes and re-execute recipe
@@ -477,13 +492,21 @@ pub const Watcher = struct {
         // Initial execution
         self.executeRecipe(recipe_name);
 
-        // Watch loop
+        // Watch loop (uses monotonic timer to avoid wall-clock backward-step panics)
         var pending_change: bool = false;
         var pending_reload: bool = false;
-        var change_detected_time: i128 = 0;
+        var debounce_timer = try std.time.Timer.start();
 
         while (true) {
+            if (self.ctx.cancellation_flag) |flag| {
+                if (!flag.load(.acquire)) return;
+            }
+
             std.Thread.sleep(self.poll_interval_ns);
+
+            if (self.ctx.cancellation_flag) |flag| {
+                if (!flag.load(.acquire)) return;
+            }
 
             // Check for changes
             if (try self.checkForChanges()) |changed_file| {
@@ -498,11 +521,8 @@ pub const Watcher = struct {
                         self.color.reset(),
                     });
                     pending_change = true;
-                    change_detected_time = std.time.nanoTimestamp();
-                } else {
-                    // Update debounce timer
-                    change_detected_time = std.time.nanoTimestamp();
                 }
+                debounce_timer.reset();
 
                 if (self.shouldReloadForChange(changed_file)) {
                     pending_reload = true;
@@ -510,26 +530,22 @@ pub const Watcher = struct {
             }
 
             // Check if debounce period has passed
-            if (pending_change) {
-                const now = std.time.nanoTimestamp();
-                const elapsed: u64 = @intCast(now - change_detected_time);
-                if (elapsed >= self.debounce_ns) {
-                    pending_change = false;
-                    self.printChrome("\n", .{});
+            if (pending_change and debounce_timer.read() >= self.debounce_ns) {
+                pending_change = false;
+                self.printChrome("\n", .{});
 
-                    if (pending_reload) {
-                        self.reloadConfiguration(recipe_name) catch |err| {
-                            const err_name = @errorName(err);
-                            self.print("\n   {s}Failed to reload Jakefile: {s}{s}\n", .{ self.color.errorRed(), err_name, self.color.reset() });
-                            self.printWatchFooter();
-                            pending_reload = false;
-                            continue;
-                        };
+                if (pending_reload) {
+                    self.reloadConfiguration(recipe_name) catch |err| {
+                        const err_name = @errorName(err);
+                        self.print("\n   {s}Failed to reload Jakefile: {s}{s}\n", .{ self.color.errorRed(), err_name, self.color.reset() });
+                        self.printWatchFooter();
                         pending_reload = false;
-                    }
-
-                    self.executeRecipe(recipe_name);
+                        continue;
+                    };
+                    pending_reload = false;
                 }
+
+                self.executeRecipe(recipe_name);
             }
         }
     }
@@ -797,6 +813,53 @@ test "watcher init contexts are isolated" {
 
     try std.testing.expect(first.ctx.dry_run);
     try std.testing.expect(!second.ctx.dry_run);
+}
+
+test "watcher overlapping patterns do not leak and new glob files trigger changes" {
+    const allocator = std.testing.allocator;
+    var tmp_dir = std.testing.tmpDir(.{});
+    defer tmp_dir.cleanup();
+
+    const old_cwd = try std.fs.cwd().realpathAlloc(allocator, ".");
+    defer allocator.free(old_cwd);
+    const tmp_path = try tmp_dir.dir.realpathAlloc(allocator, ".");
+    defer allocator.free(tmp_path);
+
+    try std.posix.chdir(tmp_path);
+    defer std.posix.chdir(old_cwd) catch {};
+
+    try std.fs.cwd().writeFile(.{ .sub_path = "a.zig", .data = "const a = 1;" });
+
+    const source =
+        \\task build:
+        \\    echo "ok"
+    ;
+    var lex = @import("../frontend/lexer.zig").Lexer.init(source);
+    var p = parser.Parser.init(allocator, &lex);
+    var jakefile = try p.parseJakefile();
+    defer jakefile.deinit(allocator);
+
+    var watcher = try Watcher.init(allocator, &jakefile);
+    defer watcher.deinit();
+
+    // Overlapping patterns must not leak duplicate keys in file_mtimes
+    try watcher.addPattern("*.zig");
+    try watcher.addPattern("a.zig");
+    try watcher.resolvePatterns();
+    try std.testing.expectEqual(@as(usize, 1), watcher.resolved_files.items.len);
+    try std.testing.expectEqual(@as(usize, 1), watcher.file_mtimes.count());
+
+    // No changes yet
+    try std.testing.expectEqual(@as(?[]const u8, null), try watcher.checkForChanges());
+
+    // Newly created file matching watched glob must trigger a change immediately
+    try std.fs.cwd().writeFile(.{ .sub_path = "b.zig", .data = "const b = 2;" });
+    const changed = try watcher.checkForChanges();
+    try std.testing.expect(changed != null);
+    try std.testing.expectEqualStrings("b.zig", changed.?);
+
+    // Subsequent poll with no further edits returns null
+    try std.testing.expectEqual(@as(?[]const u8, null), try watcher.checkForChanges());
 }
 
 test "watcher init releases owned context and index on allocation failure" {

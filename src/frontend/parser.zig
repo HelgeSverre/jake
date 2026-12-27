@@ -3,6 +3,7 @@
 const std = @import("std");
 const lexer = @import("lexer.zig");
 const hooks_mod = @import("../runtime/hooks.zig");
+const system = @import("../util/system.zig");
 const Token = lexer.Token;
 const Lexer = lexer.Lexer;
 const Hook = hooks_mod.Hook;
@@ -478,13 +479,27 @@ pub const Parser = struct {
                 // Capture all comments for formatting preservation
                 try self.captureComment(.standalone);
 
-                // Also track as potential doc comment for next recipe
-                // Only comments immediately before a recipe (no blank lines) are kept
-                const comment_text = self.slice(self.current);
-                if (comment_text.len > 1 and comment_text[0] == '#') {
-                    self.pending_doc_comment = std.mem.trimLeft(u8, comment_text[1..], " ");
+                // Only standalone comments starting at column 1 can be doc
+                // comments for the next recipe; inline trailing comments
+                // (e.g. `foo = "bar" # note`) must not attach to the next recipe.
+                if (self.current.loc.column == 1) {
+                    const comment_text = self.slice(self.current);
+                    if (comment_text.len > 1 and comment_text[0] == '#') {
+                        self.pending_doc_comment = std.mem.trimLeft(u8, comment_text[1..], " ");
+                    }
+                    saw_blank_line = false; // Reset - comment breaks the blank line sequence
                 }
-                saw_blank_line = false; // Reset - comment breaks the blank line sequence
+            }
+            self.advance();
+        }
+    }
+
+    /// Skip trailing inline comment and newlines immediately after a recipe
+    /// header without clearing or overwriting the recipe's own `pending_doc_comment`.
+    fn skipRecipeHeaderEnding(self: *Parser) ParseError!void {
+        while (self.current.tag == .newline or self.current.tag == .comment) {
+            if (self.current.tag == .comment) {
+                try self.captureComment(.standalone);
             }
             self.advance();
         }
@@ -1311,6 +1326,8 @@ pub const Parser = struct {
 
         if (self.current.tag == .equals) {
             try self.rejectDanglingDirective();
+            // A comment immediately preceding a variable belongs to the variable, not the next recipe.
+            self.pending_doc_comment = null;
             // Variable assignment: name = value
             self.advance();
             const value = if (self.current.tag == .string or self.isNameToken() or self.current.tag == .glob_pattern or self.current.tag == .number)
@@ -1637,7 +1654,7 @@ pub const Parser = struct {
         errdefer deps.deinit(self.allocator);
         try self.parseDependencyList(&deps);
 
-        try self.skipNewlines();
+        try self.skipRecipeHeaderEnding();
 
         // Parse commands and hooks (indented lines)
         var commands: std.ArrayListUnmanaged(Recipe.Command) = .empty;
@@ -1696,7 +1713,7 @@ pub const Parser = struct {
         // Parse dependencies (can be identifiers or paths like dist/app.js)
         try self.parseDependencyList(&deps);
 
-        try self.skipNewlines();
+        try self.skipRecipeHeaderEnding();
 
         // Parse commands and hooks
         var commands: std.ArrayListUnmanaged(Recipe.Command) = .empty;
@@ -1773,7 +1790,7 @@ pub const Parser = struct {
             self.advance();
         }
 
-        try self.skipNewlines();
+        try self.skipRecipeHeaderEnding();
 
         // Parse commands and hooks
         var commands: std.ArrayListUnmanaged(Recipe.Command) = .empty;
@@ -1818,12 +1835,7 @@ pub const Parser = struct {
 };
 
 pub fn stripQuotes(s: []const u8) []const u8 {
-    if (s.len >= 2) {
-        if ((s[0] == '"' and s[s.len - 1] == '"') or (s[0] == '\'' and s[s.len - 1] == '\'')) {
-            return s[1 .. s.len - 1];
-        }
-    }
-    return s;
+    return system.stripQuotes(s);
 }
 
 test "parse variable" {
@@ -1851,6 +1863,27 @@ test "parse task recipe" {
     try std.testing.expectEqual(@as(usize, 1), jakefile.recipes.len);
     try std.testing.expectEqualStrings("build", jakefile.recipes[0].name);
     try std.testing.expectEqual(Recipe.Kind.task, jakefile.recipes[0].kind);
+}
+
+test "doc comment preserved across header inline comment and blank line before body" {
+    const source =
+        \\foo = "bar" # inline var comment
+        \\task first:
+        \\    echo "1"
+        \\
+        \\# Build docs
+        \\task second: # inline header comment
+        \\
+        \\    echo "2"
+    ;
+    var lex = Lexer.init(source);
+    var p = Parser.init(std.testing.allocator, &lex);
+    var jakefile = try p.parseJakefile();
+    defer jakefile.deinit(std.testing.allocator);
+
+    try std.testing.expectEqual(@as(usize, 2), jakefile.recipes.len);
+    try std.testing.expect(jakefile.recipes[0].doc_comment == null);
+    try std.testing.expectEqualStrings("Build docs", jakefile.recipes[1].doc_comment.?);
 }
 
 test "parse recipe with deps" {

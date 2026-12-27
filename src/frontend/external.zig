@@ -130,9 +130,6 @@ fn parseMakefileContent(allocator: std.mem.Allocator, content: []const u8, sourc
         recipes.deinit(allocator);
     }
 
-    var phony_targets = std.StringHashMap(void).init(allocator);
-    defer phony_targets.deinit();
-
     var lines = std.mem.splitScalar(u8, content, '\n');
     while (lines.next()) |line| {
         // Indented lines are recipe commands or continuations, never target
@@ -147,17 +144,7 @@ fn parseMakefileContent(allocator: std.mem.Allocator, content: []const u8, sourc
         // Skip empty lines and comments
         if (trimmed.len == 0 or trimmed[0] == '#') continue;
 
-        // Check for .PHONY declaration
-        if (std.mem.startsWith(u8, trimmed, ".PHONY:")) {
-            const phony_list = std.mem.trim(u8, trimmed[7..], " \t");
-            var phony_iter = std.mem.tokenizeAny(u8, phony_list, " \t");
-            while (phony_iter.next()) |target| {
-                try phony_targets.put(target, {});
-            }
-            continue;
-        }
-
-        // Skip special targets and includes
+        // Skip special targets (.PHONY, .DEFAULT_GOAL, etc.) and includes
         if (trimmed[0] == '.' or trimmed[0] == '-' or std.mem.startsWith(u8, trimmed, "include ")) {
             continue;
         }
@@ -170,6 +157,9 @@ fn parseMakefileContent(allocator: std.mem.Allocator, content: []const u8, sourc
             }
 
             const target_part = std.mem.trim(u8, trimmed[0..colon_pos], " \t");
+
+            // Skip variable assignments whose value contains a colon (e.g. `URL = https://example.com`)
+            if (std.mem.indexOfScalar(u8, target_part, '=') != null) continue;
 
             // Skip pattern rules (contain %)
             if (std.mem.indexOf(u8, target_part, "%") != null) continue;
@@ -1076,4 +1066,18 @@ test "loadAndMergeExternalRecipes resolves external files relative to base_dir" 
     try std.testing.expectEqual(@as(usize, 1), external_allocations.recipes.len);
     try std.testing.expectEqualStrings("make.nested-target", external_allocations.recipes[0].name);
     try std.testing.expectEqualStrings("nested/Makefile", external_allocations.recipes[0].origin.?.source_file.?);
+}
+
+test "parseMakefileContent ignores variable assignments containing colons" {
+    const content =
+        "URL = https://example.com\n" ++
+        "ENDPOINT ?= http://127.0.0.1:8080\n" ++
+        "FLAGS += foo:bar\n" ++
+        "build:\n" ++
+        "\techo ok\n";
+    var parsed = try parseMakefileContent(std.testing.allocator, content, "Makefile");
+    defer parsed.deinit();
+
+    try std.testing.expectEqual(@as(usize, 1), parsed.recipes.len);
+    try std.testing.expectEqualStrings("make.build", parsed.recipes[0].name);
 }

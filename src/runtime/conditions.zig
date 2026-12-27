@@ -363,12 +363,8 @@ fn isQuoted(s: []const u8) bool {
     return s.len >= 2 and ((s[0] == '"' and s[s.len - 1] == '"') or (s[0] == '\'' and s[s.len - 1] == '\''));
 }
 
-/// Strip quotes from a string
 fn stripQuotes(s: []const u8) []const u8 {
-    if (isQuoted(s)) {
-        return s[1 .. s.len - 1];
-    }
-    return s;
+    return system.stripQuotes(s);
 }
 
 fn testHomeEnvVarName() ?[]const u8 {

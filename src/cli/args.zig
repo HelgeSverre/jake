@@ -25,6 +25,7 @@
 const std = @import("std");
 const suggest = @import("suggest.zig");
 const compat = @import("../compat.zig");
+const color_mod = @import("../output/color.zig");
 
 // ANSI escape codes for colored output (matches brand.astro)
 pub const ansi = struct {
@@ -276,6 +277,11 @@ pub const Args = struct {
     dump: bool = false, // Output formatted Jakefile to stdout
     web: bool = false, // Start web UI server
     web_port: ?u16 = null, // Port for web UI (default 8420)
+    // Track explicit CLI assignments so env fallbacks never override explicit
+    // `--no-verbose`, `--no-yes`, or `-f Jakefile`.
+    explicit_verbose: bool = false,
+    explicit_yes: bool = false,
+    explicit_jakefile: bool = false,
 
     // --- Lifecycle ---
 
@@ -361,10 +367,11 @@ pub const Args = struct {
         // then reclaims it (otherwise a non-empty positional list would leak).
         if (result.validateConstraints()) |violation| {
             const stderr = compat.getStdErr();
+            const color = color_mod.init();
             var buf: [256]u8 = undefined;
             const msg = switch (violation.err) {
-                error.MutuallyExclusive => std.fmt.bufPrint(&buf, ansi.err_prefix ++ "Options {s} and {s} cannot be used together\n", .{ violation.flag1, violation.flag2 }) catch "error\n",
-                error.RequiredTogether => std.fmt.bufPrint(&buf, ansi.err_prefix ++ "Option {s} requires {s} to also be specified\n", .{ violation.flag1, violation.flag2 }) catch "error\n",
+                error.MutuallyExclusive => std.fmt.bufPrint(&buf, "{s}Options {s} and {s} cannot be used together\n", .{ color.errPrefix(), violation.flag1, violation.flag2 }) catch "error\n",
+                error.RequiredTogether => std.fmt.bufPrint(&buf, "{s}Option {s} requires {s} to also be specified\n", .{ color.errPrefix(), violation.flag1, violation.flag2 }) catch "error\n",
                 else => "error\n",
             };
             stderr.writeAll(msg) catch {};
@@ -515,15 +522,20 @@ pub const Args = struct {
             if (idx == flag_idx) {
                 const b = flag.bind;
                 switch (b.kind) {
-                    .bool_set => @field(self, b.field) = true,
+                    .bool_set => {
+                        @field(self, b.field) = true;
+                        if (comptime std.mem.eql(u8, b.field, "yes")) self.explicit_yes = true;
+                    },
                     .counter => {
                         @field(self, b.field) = true;
+                        if (comptime std.mem.eql(u8, b.field, "verbose")) self.explicit_verbose = true;
                         if (comptime b.level_field != null) @field(self, b.level_field.?) +|= 1;
                     },
                     .req_string => {
                         const value = inline_value orelse try nextValue(raw_args, i);
                         try validateFlagValue(flag, value);
                         @field(self, b.field) = value;
+                        if (comptime std.mem.eql(u8, b.field, "jakefile")) self.explicit_jakefile = true;
                     },
                     .req_int => {
                         const value = inline_value orelse try nextValue(raw_args, i);
@@ -612,9 +624,11 @@ pub const Args = struct {
                     @field(self, b.negate_field.?) = true;
                 } else if (comptime b.kind == .counter) {
                     @field(self, b.field) = false;
+                    if (comptime std.mem.eql(u8, b.field, "verbose")) self.explicit_verbose = true;
                     if (comptime b.level_field != null) @field(self, b.level_field.?) = 0;
                 } else {
                     @field(self, b.field) = false;
+                    if (comptime std.mem.eql(u8, b.field, "yes")) self.explicit_yes = true;
                 }
                 return;
             }
@@ -630,10 +644,12 @@ pub const Args = struct {
                     const b = flag.bind;
                     switch (b.kind) {
                         .bool_set => {
-                            if (!@field(self, b.field)) @field(self, b.field) = isTruthyEnvValue(env_value);
+                            const explicitly_set = (comptime std.mem.eql(u8, b.field, "yes")) and self.explicit_yes;
+                            if (!explicitly_set and !@field(self, b.field)) @field(self, b.field) = isTruthyEnvValue(env_value);
                         },
                         .counter => {
-                            if (!@field(self, b.field) and isTruthyEnvValue(env_value)) {
+                            const explicitly_set = (comptime std.mem.eql(u8, b.field, "verbose")) and self.explicit_verbose;
+                            if (!explicitly_set and !@field(self, b.field) and isTruthyEnvValue(env_value)) {
                                 @field(self, b.field) = true;
                                 if (comptime b.level_field != null) {
                                     if (@field(self, b.level_field.?) == 0) {
@@ -643,12 +659,15 @@ pub const Args = struct {
                             }
                         },
                         .req_string => {
-                            // Only --jakefile has an env fallback among req_string flags;
-                            // honor it only while the field still holds its default.
-                            if (std.mem.eql(u8, @field(self, b.field), "Jakefile")) @field(self, b.field) = env_value;
+                            // Only honor env fallback when not explicitly passed via CLI
+                            // and when the env value passes the flag's validator.
+                            const explicitly_set = (comptime std.mem.eql(u8, b.field, "jakefile")) and self.explicit_jakefile;
+                            if (!explicitly_set and runValidator(flag.validator, env_value)) {
+                                @field(self, b.field) = env_value;
+                            }
                         },
                         .opt_int => {
-                            if (@field(self, b.field) == null) {
+                            if (@field(self, b.field) == null and runValidator(flag.validator, env_value)) {
                                 if (std.fmt.parseInt(usize, env_value, 10)) |n| @field(self, b.field) = n else |_| {}
                             }
                         },
@@ -677,6 +696,9 @@ pub const Args = struct {
         }
         if (self.dump and !self.fmt) {
             return .{ .err = error.RequiredTogether, .flag1 = "--dump", .flag2 = "--fmt" };
+        }
+        if (self.web_port != null and !self.web) {
+            return .{ .err = error.RequiredTogether, .flag1 = "--port", .flag2 = "--web" };
         }
         return null;
     }
@@ -830,8 +852,9 @@ pub fn getValidatorDescription(validator: Validator) []const u8 {
 /// Print deprecation warning to stderr
 fn printDeprecationWarning(flag: Flag) void {
     if (flag.deprecated) |msg| {
+        const color = color_mod.init();
         var buf: [256]u8 = undefined;
-        const output = std.fmt.bufPrint(&buf, ansi.warn_prefix ++ "--{s} is deprecated: {s}\n", .{ flag.long, msg }) catch return;
+        const output = std.fmt.bufPrint(&buf, "{s}--{s} is deprecated: {s}\n", .{ color.warnPrefix(), flag.long, msg }) catch return;
         compat.getStdErr().writeAll(output) catch {};
     }
 }
@@ -848,37 +871,44 @@ fn isTruthyEnvValue(value: []const u8) bool {
 }
 
 /// Print a single flag entry to the help output
-fn printFlagHelp(writer: anytype, flag: Flag) void {
+fn printFlagHelp(writer: anytype, flag: Flag, color: color_mod.Color) void {
     // Format: "  -X, --long-name VALUE  Description"
     writer.writeAll("  ") catch {};
 
     // Short flag in Jake Rose (comma not colored)
     if (flag.short) |s| {
-        writer.writeAll(ansi.jake_rose) catch {};
+        writer.writeAll(color.jakeRose()) catch {};
         writer.print("-{c}", .{s}) catch {};
-        writer.writeAll(ansi.reset ++ ", ") catch {};
+        writer.writeAll(color.reset()) catch {};
+        writer.writeAll(", ") catch {};
     } else {
         writer.writeAll("    ") catch {};
     }
 
     // Long flag in Jake Rose
     if (flag.negatable and flag.show_negatable) {
-        writer.writeAll(ansi.jake_rose ++ "--" ++ ansi.reset ++ "[no-]" ++ ansi.jake_rose) catch {};
+        writer.writeAll(color.jakeRose()) catch {};
+        writer.writeAll("--") catch {};
+        writer.writeAll(color.reset()) catch {};
+        writer.writeAll("[no-]") catch {};
+        writer.writeAll(color.jakeRose()) catch {};
     } else {
-        writer.writeAll(ansi.jake_rose ++ "--") catch {};
+        writer.writeAll(color.jakeRose()) catch {};
+        writer.writeAll("--") catch {};
     }
     writer.writeAll(flag.long) catch {};
-    writer.writeAll(ansi.reset) catch {};
+    writer.writeAll(color.reset()) catch {};
 
     // Value placeholder in muted
     if (flag.value_name) |name| {
-        writer.writeAll(" " ++ ansi.muted) catch {};
+        writer.writeAll(" ") catch {};
+        writer.writeAll(color.muted()) catch {};
         if (flag.takes_value == .optional) {
             writer.print("[{s}]", .{name}) catch {};
         } else {
             writer.writeAll(name) catch {};
         }
-        writer.writeAll(ansi.reset) catch {};
+        writer.writeAll(color.reset()) catch {};
     }
 
     // Padding to align descriptions (target column ~24)
@@ -892,57 +922,57 @@ fn printFlagHelp(writer: anytype, flag: Flag) void {
     // Description (regular white)
     writer.print("{s}", .{flag.desc}) catch {};
     if (flag.default_display) |default| {
-        writer.writeAll(ansi.muted) catch {};
+        writer.writeAll(color.muted()) catch {};
         writer.print(" (default: {s})", .{default}) catch {};
-        writer.writeAll(ansi.reset) catch {};
+        writer.writeAll(color.reset()) catch {};
     }
     if (flag.env) |env_name| {
-        writer.writeAll(ansi.muted) catch {};
+        writer.writeAll(color.muted()) catch {};
         writer.print(" [env: {s}]", .{env_name}) catch {};
-        writer.writeAll(ansi.reset) catch {};
+        writer.writeAll(color.reset()) catch {};
     }
     writer.writeAll("\n") catch {};
 }
 
 /// Print help text to writer, auto-generated from flags array
 pub fn printHelp(writer: anytype) void {
+    const color = color_mod.initForStdout();
     // v4 format: {j} jake — modern command runner
-    writer.writeAll("\n" ++ ansi.jake_rose ++ ansi.logo ++ ansi.reset) catch {};
-    writer.writeAll(" " ++ ansi.bold ++ "jake" ++ ansi.reset) catch {};
-    writer.writeAll(ansi.muted ++ " — modern command runner" ++ ansi.reset ++ "\n\n") catch {};
+    writer.print("\n{s}{s}{s} {s}jake{s}{s} — modern command runner{s}\n\n", .{
+        color.jakeRose(),
+        color_mod.symbols.logo,
+        color.reset(),
+        color.bold(),
+        color.reset(),
+        color.muted(),
+        color.reset(),
+    }) catch {};
 
     // Usage: header in bold
-    writer.writeAll(ansi.bold ++ "Usage:" ++ ansi.reset ++ " jake [options] [recipe] [args...]\n\n") catch {};
+    writer.print("{s}Usage:{s} jake [options] [recipe] [args...]\n\n", .{ color.bold(), color.reset() }) catch {};
 
     // Print flags grouped by category
     for (categories) |category| {
         // Print category header
-        writer.writeAll(ansi.bold) catch {};
-        writer.writeAll(category) catch {};
-        writer.writeAll(":" ++ ansi.reset ++ "\n") catch {};
+        writer.print("{s}{s}:{s}\n", .{ color.bold(), category, color.reset() }) catch {};
 
         // Print flags in this category
         for (flags) |flag| {
             if (flag.hidden) continue;
             const flag_category = flag.category orelse "General";
             if (std.mem.eql(u8, flag_category, category)) {
-                printFlagHelp(writer, flag);
+                printFlagHelp(writer, flag, color);
             }
         }
         writer.writeAll("\n") catch {};
     }
 
     // Examples: header in bold (v4 format)
-    writer.writeAll("\n" ++ ansi.bold ++ "Examples:" ++ ansi.reset ++ "\n") catch {};
-    // Commands in default, descriptions in muted
-    writer.writeAll("  jake build            ") catch {};
-    writer.writeAll(ansi.muted ++ "Run the build recipe" ++ ansi.reset ++ "\n") catch {};
-    writer.writeAll("  jake test -v          ") catch {};
-    writer.writeAll(ansi.muted ++ "Run tests with verbose output" ++ ansi.reset ++ "\n") catch {};
-    writer.writeAll("  jake -w dev           ") catch {};
-    writer.writeAll(ansi.muted ++ "Watch and rebuild on changes" ++ ansi.reset ++ "\n") catch {};
-    writer.writeAll("  jake release.all -j4  ") catch {};
-    writer.writeAll(ansi.muted ++ "Parallel release builds" ++ ansi.reset ++ "\n") catch {};
+    writer.print("\n{s}Examples:{s}\n", .{ color.bold(), color.reset() }) catch {};
+    writer.print("  jake build            {s}Run the build recipe{s}\n", .{ color.muted(), color.reset() }) catch {};
+    writer.print("  jake test -v          {s}Run tests with verbose output{s}\n", .{ color.muted(), color.reset() }) catch {};
+    writer.print("  jake -w dev           {s}Watch and rebuild on changes{s}\n", .{ color.muted(), color.reset() }) catch {};
+    writer.print("  jake release.all -j4  {s}Parallel release builds{s}\n", .{ color.muted(), color.reset() }) catch {};
 }
 
 /// Find similar flag names for "Did you mean?" suggestions.
@@ -1026,9 +1056,11 @@ pub fn buildErrorContext(arg: []const u8) ErrorContext {
 
 /// Print error message with rich context
 pub fn printErrorWithContext(writer: anytype, err: ParseError, arg: []const u8, ctx: ErrorContext) void {
+    const color = color_mod.init();
+    const err_prefix = color.errPrefix();
     switch (err) {
         error.UnknownFlag => {
-            writer.print(ansi.err_prefix ++ "Unknown option: {s}\n", .{arg}) catch {};
+            writer.print("{s}Unknown option: {s}\n", .{ err_prefix, arg }) catch {};
             // Try to suggest similar flags
             if (findSimilarFlag(arg)) |similar| {
                 var buf: [128]u8 = undefined;
@@ -1039,7 +1071,7 @@ pub fn printErrorWithContext(writer: anytype, err: ParseError, arg: []const u8, 
             }
         },
         error.MissingValue => {
-            writer.print(ansi.err_prefix ++ "Option '{s}' requires a value\n", .{arg}) catch {};
+            writer.print("{s}Option '{s}' requires a value\n", .{ err_prefix, arg }) catch {};
             // Show expected type if available
             if (ctx.expected_type.len > 0) {
                 writer.print("       Expected: {s}\n", .{ctx.expected_type}) catch {};
@@ -1049,9 +1081,9 @@ pub fn printErrorWithContext(writer: anytype, err: ParseError, arg: []const u8, 
         },
         error.InvalidValue => {
             if (ctx.provided_value.len > 0) {
-                writer.print(ansi.err_prefix ++ "Invalid value for {s}: \"{s}\"\n", .{ arg, ctx.provided_value }) catch {};
+                writer.print("{s}Invalid value for {s}: \"{s}\"\n", .{ err_prefix, arg, ctx.provided_value }) catch {};
             } else {
-                writer.print(ansi.err_prefix ++ "Invalid value for option: {s}\n", .{arg}) catch {};
+                writer.print("{s}Invalid value for option: {s}\n", .{ err_prefix, arg }) catch {};
             }
             // Show expected type if available
             if (ctx.expected_type.len > 0) {
@@ -1062,9 +1094,9 @@ pub fn printErrorWithContext(writer: anytype, err: ParseError, arg: []const u8, 
         },
         error.InvalidChoice => {
             if (ctx.provided_value.len > 0) {
-                writer.print(ansi.err_prefix ++ "Invalid value for {s}: \"{s}\"\n", .{ arg, ctx.provided_value }) catch {};
+                writer.print("{s}Invalid value for {s}: \"{s}\"\n", .{ err_prefix, arg, ctx.provided_value }) catch {};
             } else {
-                writer.print(ansi.err_prefix ++ "Invalid value for option: {s}\n", .{arg}) catch {};
+                writer.print("{s}Invalid value for option: {s}\n", .{ err_prefix, arg }) catch {};
             }
             if (ctx.choices) |choices| {
                 writer.writeAll("       Must be one of: ") catch {};
@@ -1076,16 +1108,16 @@ pub fn printErrorWithContext(writer: anytype, err: ParseError, arg: []const u8, 
             }
         },
         error.MutuallyExclusive => {
-            writer.print(ansi.err_prefix ++ "Options {s} and {s} cannot be used together\n", .{ arg, ctx.conflicting_flag }) catch {};
+            writer.print("{s}Options {s} and {s} cannot be used together\n", .{ err_prefix, arg, ctx.conflicting_flag }) catch {};
         },
         error.RequiredTogether => {
-            writer.print(ansi.err_prefix ++ "Option {s} requires {s} to also be specified\n", .{ arg, ctx.required_flag }) catch {};
+            writer.print("{s}Option {s} requires {s} to also be specified\n", .{ err_prefix, arg, ctx.required_flag }) catch {};
         },
         error.UnexpectedValue => {
-            writer.print(ansi.err_prefix ++ "Option {s} does not take a value\n", .{arg}) catch {};
+            writer.print("{s}Option {s} does not take a value\n", .{ err_prefix, arg }) catch {};
         },
         error.OutOfMemory => {
-            writer.writeAll(ansi.err_prefix ++ "Out of memory\n") catch {};
+            writer.print("{s}Out of memory\n", .{err_prefix}) catch {};
         },
     }
 }
@@ -1656,9 +1688,12 @@ test "other required value flags work after recipe" {
     defer args3.deinit(testing.allocator);
     try expectEqualStrings("task", args3.recipe_type.?);
 
-    var args4 = try Args.parse(testing.allocator, &.{ "jake", "serve", "--port", "9000" });
+    var args4 = try Args.parse(testing.allocator, &.{ "jake", "serve", "--web", "--port", "9000" });
     defer args4.deinit(testing.allocator);
     try expectEqual(@as(u16, 9000), args4.web_port);
+
+    // --port without --web must fail RequiredTogether constraint
+    try expectError(error.RequiredTogether, Args.parse(testing.allocator, &.{ "jake", "--port", "9000" }));
 }
 
 test "show flag derives recipe from positional when no explicit value" {

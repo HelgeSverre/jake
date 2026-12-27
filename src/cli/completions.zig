@@ -274,6 +274,19 @@ pub fn uninstall(allocator: std.mem.Allocator, shell: Shell, writer: anytype) !v
             try writer.print(" Removed bash completions from: {s}\n", .{path});
         },
         .zsh => {
+            // Respect $ZSH_CUSTOM if set (matches install's getZshInstallPath)
+            if (compat.getenv("ZSH_CUSTOM")) |zsh_custom| {
+                var custom_buf: [512]u8 = undefined;
+                if (std.fmt.bufPrint(&custom_buf, "{s}/completions/_jake", .{zsh_custom})) |path| {
+                    if (std.fs.cwd().deleteFile(path)) |_| {
+                        try writer.writeAll(color.successGreen());
+                        try writer.writeAll(color_mod.symbols.success);
+                        try writer.writeAll(color.reset());
+                        try writer.print(" Removed zsh completions from: {s}\n", .{path});
+                    } else |_| {}
+                } else |_| {}
+            }
+
             // Try all possible zsh locations
             const paths = [_][]const u8{
                 "/.oh-my-zsh/custom/completions/_jake",
@@ -605,10 +618,13 @@ pub fn generateBash(writer: anytype) !void {
         \\        return 0
         \\    fi
         \\
-        \\    # Complete recipe names
-        \\    local recipes=$(jake -f "${jakefile}" --summary 2>/dev/null)
+        \\    # Complete subcommands and recipe names (split declaration from assignment so $? is preserved)
+        \\    local recipes
+        \\    recipes=$(jake -f "${jakefile}" --summary 2>/dev/null)
         \\    if [[ $? -eq 0 ]]; then
-        \\        COMPREPLY=($(compgen -W "${recipes}" -- "${cur}"))
+        \\        COMPREPLY=($(compgen -W "init upgrade ${recipes}" -- "${cur}"))
+        \\    else
+        \\        COMPREPLY=($(compgen -W "init upgrade" -- "${cur}"))
         \\    fi
         \\}
         \\
@@ -691,7 +707,9 @@ pub fn generateZsh(writer: anytype) !void {
         \\    case $state in
         \\        recipes)
         \\            local jakefile="${opt_args[-f]:-${opt_args[--jakefile]:-Jakefile}}"
-        \\            local -a recipes
+        \\            local -a recipes subcmds
+        \\            subcmds=('init:Initialize a new Jakefile' 'upgrade:Upgrade jake to the latest release')
+        \\            _describe -t subcommands 'subcommand' subcmds
         \\            recipes=(${=$(jake -f "$jakefile" --summary 2>/dev/null)})
         \\            _describe -t recipes 'recipe' recipes
         \\            ;;
@@ -720,6 +738,15 @@ pub fn generateZsh(writer: anytype) !void {
         \\                    ;;
         \\                --external)
         \\                    _values 'type' make just
+        \\                    ;;
+        \\                -j|--jobs)
+        \\                    _values 'jobs' 1 2 4 8 16
+        \\                    ;;
+        \\                --port)
+        \\                    _message 'port number'
+        \\                    ;;
+        \\                --filter|-w|--watch)
+        \\                    _message 'glob pattern'
         \\                    ;;
         \\            esac
         \\            ;;
@@ -765,6 +792,10 @@ pub fn generateFish(writer: anytype) !void {
         \\# Disable file completion by default
         \\complete -c jake -f
         \\
+        \\# Complete subcommands
+        \\complete -c jake -n "__fish_use_subcommand" -a "init" -d 'Initialize a new Jakefile'
+        \\complete -c jake -n "__fish_use_subcommand" -a "upgrade" -d 'Upgrade jake to the latest release'
+        \\
         \\# Complete recipes
         \\complete -c jake -a '(__jake_recipes)' -d 'Recipe'
         \\
@@ -784,8 +815,6 @@ pub fn generateFish(writer: anytype) !void {
                     try writer.print("complete -c jake -s {c} -l {s} -d '{f}' -r", .{ s, flag.long, desc });
                     if (std.mem.eql(u8, flag.long, "jakefile")) {
                         try writer.writeAll(" -F");
-                    } else if (std.mem.eql(u8, flag.long, "show")) {
-                        try writer.writeAll(" -a '(__jake_recipes)'");
                     } else if (std.mem.eql(u8, flag.long, "group")) {
                         try writer.writeAll(" -a '(__jake_groups)'");
                     } else if (std.mem.eql(u8, flag.long, "type")) {
@@ -797,6 +826,8 @@ pub fn generateFish(writer: anytype) !void {
                     try writer.print("complete -c jake -s {c} -l {s} -d '{f}'", .{ s, flag.long, desc });
                     if (std.mem.eql(u8, flag.long, "jobs")) {
                         try writer.writeAll(" -a '1 2 4 8 16'");
+                    } else if (std.mem.eql(u8, flag.long, "show")) {
+                        try writer.writeAll(" -a '(__jake_recipes)'");
                     } else if (std.mem.eql(u8, flag.long, "external")) {
                         try writer.writeAll(" -a 'make just'");
                     }

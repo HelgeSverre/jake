@@ -7,6 +7,7 @@
 
 const std = @import("std");
 const compat = @import("../compat.zig");
+const system = @import("../util/system.zig");
 
 /// Environment variable storage and expansion
 pub const Environment = struct {
@@ -270,16 +271,8 @@ pub const Environment = struct {
     }
 };
 
-/// Strip surrounding quotes from a value
 fn stripQuotes(s: []const u8) []const u8 {
-    if (s.len >= 2) {
-        if ((s[0] == '"' and s[s.len - 1] == '"') or
-            (s[0] == '\'' and s[s.len - 1] == '\''))
-        {
-            return s[1 .. s.len - 1];
-        }
-    }
-    return s;
+    return system.stripQuotes(s);
 }
 
 /// Check if character can start a variable name

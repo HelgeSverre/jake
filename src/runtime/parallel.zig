@@ -17,6 +17,7 @@ const color_mod = @import("../output/color.zig");
 const context_mod = @import("context.zig");
 const env_mod = @import("env.zig");
 const hooks_mod = @import("hooks.zig");
+const prompt_mod = @import("../output/prompt.zig");
 const event_emitter_mod = @import("../output/event_emitter.zig");
 const system = @import("../util/system.zig");
 
@@ -308,10 +309,11 @@ pub const ParallelExecutor = struct {
         }
     }
 
-    /// Check if there's a cyclic dependency
-    pub fn detectCycle(self: *ParallelExecutor) bool {
+    /// Check if there's a cyclic dependency. Returns error.OutOfMemory rather
+    /// than silently returning false (which would deadlock workers on cyclic graphs).
+    pub fn detectCycle(self: *ParallelExecutor) ExecuteError!bool {
         // Use DFS coloring: white (0) = unvisited, gray (1) = in-progress, black (2) = done
-        const colors = self.allocator.alloc(u8, self.nodes.items.len) catch return false;
+        const colors = self.allocator.alloc(u8, self.nodes.items.len) catch return ExecuteError.OutOfMemory;
         defer self.allocator.free(colors);
         @memset(colors, 0);
 
@@ -360,7 +362,7 @@ pub const ParallelExecutor = struct {
         if (self.ctx.isCancelled()) return ExecuteError.Cancelled;
 
         // Check for cycles
-        if (self.detectCycle()) {
+        if (try self.detectCycle()) {
             return ExecuteError.CyclicDependency;
         }
 
@@ -767,10 +769,33 @@ pub const ParallelExecutor = struct {
             self.printSynchronized("{s} {f}\n", .{ self.theme.arrowSymbol(), self.theme.recipeHeader(recipe.name) });
         }
 
-        const needs_prompt = !worker_ctx.dry_run and !worker_ctx.auto_yes and recipeUsesDirective(recipe, .confirm);
-        if (needs_prompt) {
-            self.prompt_mutex.lock();
-            defer self.prompt_mutex.unlock();
+        const PromptLockCtx = struct {
+            mutex: *std.Thread.Mutex,
+            prompt: *prompt_mod.Prompt,
+            upstream_cb: ?context_mod.ConfirmCallback,
+            upstream_ctx: ?*anyopaque,
+
+            fn confirm(raw: *anyopaque, recipe_name: []const u8, message: []const u8) anyerror!prompt_mod.ConfirmResult {
+                const state: *@This() = @ptrCast(@alignCast(raw));
+                state.mutex.lock();
+                defer state.mutex.unlock();
+                if (state.upstream_cb) |cb| {
+                    if (state.upstream_ctx) |u_ctx| {
+                        return cb(u_ctx, recipe_name, message);
+                    }
+                }
+                return state.prompt.confirm(message);
+            }
+        };
+        var prompt_lock_ctx = PromptLockCtx{
+            .mutex = &self.prompt_mutex,
+            .prompt = &worker.prompt,
+            .upstream_cb = worker_ctx.confirm_callback,
+            .upstream_ctx = worker_ctx.confirm_callback_ctx,
+        };
+        if (!worker_ctx.dry_run and !worker_ctx.auto_yes and recipeUsesDirective(recipe, .confirm)) {
+            worker_ctx.confirm_callback = PromptLockCtx.confirm;
+            worker_ctx.confirm_callback_ctx = &prompt_lock_ctx;
         }
 
         worker.executeRecipeBody(recipe.name, recipe) catch |err| {
@@ -920,67 +945,49 @@ pub const ParallelExecutor = struct {
 
     /// Print completion status with timing (v4 format: "   ✓ name     1.82s")
     fn printCompletionStatus(self: *ParallelExecutor, name: []const u8, success: bool, start_time: i128) void {
-        const end_time = std.time.nanoTimestamp();
-        const duration_ns = end_time - start_time;
-        const duration_ms = @divFloor(duration_ns, 1_000_000);
+        const clamped_ns = @max(@as(i128, 0), std.time.nanoTimestamp() - start_time);
+        const duration_ms = @divFloor(clamped_ns, 1_000_000);
         const duration_s = @as(f64, @floatFromInt(duration_ms)) / 1000.0;
+
+        const color_code = if (success) self.color.successGreen() else self.color.errorRed();
+        const symbol = if (success) color_mod.symbols.success else color_mod.symbols.failure;
+
+        var buf: [512]u8 = undefined;
+        const msg = std.fmt.bufPrint(&buf, "   {s}{s}{s} {s}     {s}{d:.2}s{s}\n", .{
+            color_code,
+            symbol,
+            self.color.reset(),
+            name,
+            self.color.muted(),
+            duration_s,
+            self.color.reset(),
+        }) catch return;
 
         self.output_mutex.lock();
         defer self.output_mutex.unlock();
-
-        const stderr = compat.getStdErr();
-        var buf: [32]u8 = undefined;
-        const duration_str = std.fmt.bufPrint(&buf, "{d:.2}s", .{duration_s}) catch "?s";
-
-        if (success) {
-            stderr.writeAll("   ") catch {};
-            stderr.writeAll(self.color.successGreen()) catch {};
-            stderr.writeAll(color_mod.symbols.success) catch {};
-            stderr.writeAll(self.color.reset()) catch {};
-            stderr.writeAll(" ") catch {};
-            stderr.writeAll(name) catch {};
-            stderr.writeAll("     ") catch {};
-            stderr.writeAll(self.color.muted()) catch {};
-            stderr.writeAll(duration_str) catch {};
-            stderr.writeAll(self.color.reset()) catch {};
-            stderr.writeAll("\n") catch {};
-        } else {
-            stderr.writeAll("   ") catch {};
-            stderr.writeAll(self.color.errorRed()) catch {};
-            stderr.writeAll(color_mod.symbols.failure) catch {};
-            stderr.writeAll(self.color.reset()) catch {};
-            stderr.writeAll(" ") catch {};
-            stderr.writeAll(name) catch {};
-            stderr.writeAll("     ") catch {};
-            stderr.writeAll(self.color.muted()) catch {};
-            stderr.writeAll(duration_str) catch {};
-            stderr.writeAll(self.color.reset()) catch {};
-            stderr.writeAll("\n") catch {};
-        }
+        compat.getStdErr().writeAll(msg) catch {};
     }
 
     /// Print Nx-style execution summary (v4 format)
     fn printExecutionSummary(self: *ParallelExecutor) void {
         const stderr = compat.getStdErr();
-        const total_time_ns = std.time.nanoTimestamp() - self.exec_start_time;
-        const total_time_ms = @divFloor(total_time_ns, 1_000_000);
+        const total_time_ns = @max(@as(i128, 0), std.time.nanoTimestamp() - self.exec_start_time);
+        const total_time_ms: u64 = @intCast(@divFloor(total_time_ns, 1_000_000));
         const total_time_s = @as(f64, @floatFromInt(total_time_ms)) / 1000.0;
         const suppressed = self.suppress_summary;
 
         // Don't print summary in dry-run mode or if no tasks ran
         if (self.dry_run) {
-            // Print dry-run summary
             const total = self.tasks_run + self.tasks_failed;
             if (total > 0) {
                 self.ctx.emitEvent(.{ .execution_summary = .{
                     .tasks_run = total,
                     .tasks_failed = 0,
-                    .total_ms = @intCast(total_time_ms),
+                    .total_ms = total_time_ms,
                 } });
                 if (!suppressed) {
-                    stderr.writeAll("\n") catch {};
                     var buf: [128]u8 = undefined;
-                    const msg = std.fmt.bufPrint(&buf, "   {d} task{s} would run\n", .{ total, if (total == 1) "" else "s" }) catch return;
+                    const msg = std.fmt.bufPrint(&buf, "\n   {d} task{s} would run\n", .{ total, if (total == 1) "" else "s" }) catch return;
                     stderr.writeAll(msg) catch {};
                 }
             }
@@ -990,52 +997,42 @@ pub const ParallelExecutor = struct {
         const total_tasks = self.tasks_run + self.tasks_failed;
         if (total_tasks == 0) return;
 
-        // Success chrome is skipped under --silent/@silent; failure chrome is
-        // always kept. The web-UI event is emitted either way.
         if (self.tasks_failed == 0 and suppressed) {
             self.ctx.emitEvent(.{ .execution_summary = .{
                 .tasks_run = total_tasks,
                 .tasks_failed = self.tasks_failed,
-                .total_ms = @intCast(total_time_ms),
+                .total_ms = total_time_ms,
             } });
             return;
         }
 
-        stderr.writeAll("\n") catch {};
-
-        if (self.tasks_failed > 0) {
-            // Failure summary
-            stderr.writeAll("   ") catch {};
-            stderr.writeAll(self.color.errorRed()) catch {};
-            var buf: [128]u8 = undefined;
-            const msg = std.fmt.bufPrint(&buf, "Failed to run {d} task{s}", .{ self.tasks_failed, if (self.tasks_failed == 1) "" else "s" }) catch return;
-            stderr.writeAll(msg) catch {};
-            stderr.writeAll(self.color.reset()) catch {};
-            stderr.writeAll("\n") catch {};
-        } else {
-            // Success summary
-            stderr.writeAll("   ") catch {};
-            stderr.writeAll(self.color.successGreen()) catch {};
-            var buf: [128]u8 = undefined;
-            const msg = std.fmt.bufPrint(&buf, "Successfully ran {d} task{s}", .{ self.tasks_run, if (self.tasks_run == 1) "" else "s" }) catch return;
-            stderr.writeAll(msg) catch {};
-            stderr.writeAll(self.color.reset()) catch {};
-            stderr.writeAll("\n") catch {};
-        }
-
-        // Total time
-        stderr.writeAll("   ") catch {};
-        stderr.writeAll(self.color.muted()) catch {};
-        var time_buf: [64]u8 = undefined;
-        const time_msg = std.fmt.bufPrint(&time_buf, "Total time: {d:.2}s", .{total_time_s}) catch return;
-        stderr.writeAll(time_msg) catch {};
-        stderr.writeAll(self.color.reset()) catch {};
-        stderr.writeAll("\n") catch {};
+        var buf: [256]u8 = undefined;
+        const msg = if (self.tasks_failed > 0)
+            std.fmt.bufPrint(&buf, "\n   {s}Failed to run {d} task{s}{s}\n   {s}Total time: {d:.2}s{s}\n", .{
+                self.color.errorRed(),
+                self.tasks_failed,
+                if (self.tasks_failed == 1) "" else "s",
+                self.color.reset(),
+                self.color.muted(),
+                total_time_s,
+                self.color.reset(),
+            }) catch return
+        else
+            std.fmt.bufPrint(&buf, "\n   {s}Successfully ran {d} task{s}{s}\n   {s}Total time: {d:.2}s{s}\n", .{
+                self.color.successGreen(),
+                self.tasks_run,
+                if (self.tasks_run == 1) "" else "s",
+                self.color.reset(),
+                self.color.muted(),
+                total_time_s,
+                self.color.reset(),
+            }) catch return;
+        stderr.writeAll(msg) catch {};
 
         self.ctx.emitEvent(.{ .execution_summary = .{
             .tasks_run = total_tasks,
             .tasks_failed = self.tasks_failed,
-            .total_ms = @intCast(total_time_ms),
+            .total_ms = total_time_ms,
         } });
     }
 
@@ -1102,9 +1099,11 @@ pub const ParallelExecutor = struct {
         defer self.allocator.free(levels);
         @memset(levels, 0);
 
-        // Calculate level for each node (max dependency level + 1)
+        // Calculate level for each node (max dependency level + 1).
+        // Bound iterations to nodes.len so a cyclic graph cannot loop forever.
         var changed = true;
-        while (changed) {
+        var iterations: usize = 0;
+        while (changed and iterations < self.nodes.items.len) : (iterations += 1) {
             changed = false;
             for (self.nodes.items, 0..) |node, i| {
                 for (node.dependencies.items) |dep_idx| {
@@ -1146,39 +1145,12 @@ pub const ParallelExecutor = struct {
     }
 };
 
-/// Get current OS as a string
 fn getCurrentOsString() []const u8 {
-    return switch (builtin.os.tag) {
-        .linux => "linux",
-        .macos => "macos",
-        .windows => "windows",
-        .freebsd => "freebsd",
-        .openbsd => "openbsd",
-        .netbsd => "netbsd",
-        .dragonfly => "dragonfly",
-        else => "unknown",
-    };
+    return system.currentOsString();
 }
 
-/// Check if recipe should be skipped due to OS constraints
-/// Returns true if recipe should be skipped, false if it should run
 fn shouldSkipForOs(recipe: *const Recipe) bool {
-    // If no only_os constraints, don't skip
-    if (recipe.only_os.len == 0) {
-        return false;
-    }
-
-    const current_os = getCurrentOsString();
-
-    // Check if current OS is in the allowed list
-    for (recipe.only_os) |allowed_os| {
-        if (std.mem.eql(u8, allowed_os, current_os)) {
-            return false; // Current OS is allowed, don't skip
-        }
-    }
-
-    // Current OS is not in the allowed list, skip
-    return true;
+    return system.shouldSkipForOs(recipe.only_os);
 }
 
 fn recipeUsesDirective(recipe: *const Recipe, directive: Recipe.CommandDirective) bool {
@@ -1628,7 +1600,7 @@ test "cycle detection" {
 
     try exec.buildGraph("a");
 
-    try std.testing.expect(exec.detectCycle());
+    try std.testing.expect(try exec.detectCycle());
 }
 
 test "parallelism stats" {
@@ -2230,5 +2202,5 @@ test "parallel executor detectCycle returns false for acyclic graph" {
     try exec.buildGraph("c");
 
     // No cycle in a -> b -> c
-    try std.testing.expect(!exec.detectCycle());
+    try std.testing.expect(!try exec.detectCycle());
 }

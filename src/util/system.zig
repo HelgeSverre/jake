@@ -21,6 +21,43 @@ pub const ShellKind = enum {
 
 const default_windows_pathext = ".COM;.EXE;.BAT;.CMD";
 
+/// Strip matching surrounding single or double quotes from a string.
+pub fn stripQuotes(value: []const u8) []const u8 {
+    if (value.len >= 2) {
+        if ((value[0] == '"' and value[value.len - 1] == '"') or
+            (value[0] == '\'' and value[value.len - 1] == '\''))
+        {
+            return value[1 .. value.len - 1];
+        }
+    }
+    return value;
+}
+
+/// Return the canonical OS name string used by `@platform` directives.
+pub fn currentOsString() []const u8 {
+    return switch (builtin.os.tag) {
+        .linux => "linux",
+        .macos => "macos",
+        .windows => "windows",
+        .freebsd => "freebsd",
+        .openbsd => "openbsd",
+        .netbsd => "netbsd",
+        else => "unknown",
+    };
+}
+
+/// Return true if a recipe restricted to `only_os` should be skipped on the current OS.
+pub fn shouldSkipForOs(only_os: []const []const u8) bool {
+    if (only_os.len == 0) return false;
+    const current_os = currentOsString();
+    for (only_os) |os| {
+        if (std.mem.eql(u8, os, current_os)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 pub fn currentShellKind() ?ShellKind {
     if (compat.getenv("SHELL")) |shell_path| {
         return detectShellKind(shell_path);
@@ -154,10 +191,9 @@ pub fn commandExists(cmd: []const u8) bool {
     if (cmd.len == 0) return false;
 
     const pathext = if (builtin.os.tag == .windows)
-        (std.process.getEnvVarOwned(std.heap.page_allocator, "PATHEXT") catch null)
+        compat.getenv("PATHEXT")
     else
         null;
-    defer if (pathext) |value| std.heap.page_allocator.free(value);
 
     if (isAbsolutePathForOs(builtin.os.tag, cmd)) {
         return explicitPathExists(builtin.os.tag, cmd, pathext);
@@ -167,21 +203,24 @@ pub fn commandExists(cmd: []const u8) bool {
         return explicitPathExists(builtin.os.tag, cmd, pathext);
     }
 
-    const path_env = std.process.getEnvVarOwned(std.heap.page_allocator, "PATH") catch return false;
-    defer std.heap.page_allocator.free(path_env);
+    const path_env = compat.getenv("PATH") orelse return false;
 
+    var stack_buf: [4096]u8 = undefined;
+    var fba = std.heap.FixedBufferAllocator.init(&stack_buf);
     var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
     defer arena.deinit();
 
-    const allocator = arena.allocator();
-    const candidates = commandCandidatesOwned(allocator, builtin.os.tag, cmd, pathext) catch return false;
+    const fallback_alloc = arena.allocator();
+    const candidates = commandCandidatesOwned(fallback_alloc, builtin.os.tag, cmd, pathext) catch return false;
 
     var path_iter = std.mem.splitScalar(u8, path_env, pathListSeparator(builtin.os.tag));
     while (path_iter.next()) |dir| {
         if (dir.len == 0) continue;
 
         for (candidates) |candidate| {
-            const full_path = joinDirAndBase(allocator, dir, candidate) catch continue;
+            fba.reset();
+            const full_path = joinDirAndBase(fba.allocator(), dir, candidate) catch
+                (joinDirAndBase(fallback_alloc, dir, candidate) catch continue);
             if (pathExistsForLookup(full_path)) return true;
         }
     }
@@ -192,15 +231,21 @@ pub fn commandExists(cmd: []const u8) bool {
 /// Existence check used during PATH and command lookup. On Windows we go directly
 /// through `GetFileAttributesW` because Zig's `std.fs.accessAbsolute` panics on
 /// `OBJECT_NAME_INVALID`, which Windows returns for plenty of real PATH entries
-/// (relative paths, mixed separators, malformed substrings). On POSIX we keep
-/// using the standard access call.
+/// (relative paths, mixed separators, malformed substrings). On POSIX we handle
+/// both absolute and relative PATH entries safely (avoiding `accessAbsolute`
+/// asserts), reject directories, and require execute permission.
 fn pathExistsForLookup(path: []const u8) bool {
     if (builtin.os.tag == .windows) return windowsPathExists(path);
-    if (std.fs.accessAbsolute(path, .{})) |_| return true else |_| return false;
+    // Reject directories (a directory named like a command is not executable).
+    const stat = std.fs.cwd().statFile(path) catch return false;
+    if (stat.kind == .directory) return false;
+    std.posix.access(path, std.posix.X_OK) catch return false;
+    return true;
 }
 
 extern "kernel32" fn GetFileAttributesW(lpFileName: [*:0]const u16) callconv(.winapi) u32;
 const INVALID_FILE_ATTRIBUTES_W: u32 = 0xFFFFFFFF;
+const FILE_ATTRIBUTE_DIRECTORY_W: u32 = 0x10;
 
 fn windowsPathExists(path: []const u8) bool {
     var buf: [std.os.windows.PATH_MAX_WIDE]u16 = undefined;
@@ -208,7 +253,8 @@ fn windowsPathExists(path: []const u8) bool {
     if (len >= buf.len) return false;
     buf[len] = 0;
     const wpath: [:0]const u16 = buf[0..len :0];
-    return GetFileAttributesW(wpath.ptr) != INVALID_FILE_ATTRIBUTES_W;
+    const attrs = GetFileAttributesW(wpath.ptr);
+    return attrs != INVALID_FILE_ATTRIBUTES_W and (attrs & FILE_ATTRIBUTE_DIRECTORY_W) == 0;
 }
 
 pub fn commandCandidatesOwned(
@@ -256,13 +302,7 @@ fn explicitPathExists(os_tag: std.Target.Os.Tag, raw_path: []const u8, pathext_o
     const candidates = commandCandidatesOwned(allocator, os_tag, raw_path, pathext_opt) catch return false;
     for (candidates) |candidate| {
         const normalized_candidate = normalizeSeparatorsOwned(allocator, candidate, std.fs.path.sep) catch continue;
-        if (builtin.os.tag == .windows) {
-            if (windowsPathExists(normalized_candidate)) return true;
-        } else if (isAbsolutePathForOs(os_tag, candidate)) {
-            if (std.fs.accessAbsolute(normalized_candidate, .{})) |_| return true else |_| {}
-        } else {
-            if (std.fs.cwd().access(normalized_candidate, .{})) |_| return true else |_| {}
-        }
+        if (pathExistsForLookup(normalized_candidate)) return true;
     }
 
     return false;
@@ -445,4 +485,40 @@ test "commandExists honors PATHEXT for relative explicit paths on Windows" {
 
     try std.testing.expect(explicitPathExists(.windows, "tool", ".CMD"));
     try std.testing.expect(explicitPathExists(.windows, ".\\tool", ".CMD"));
+}
+
+test "pathExistsForLookup handles relative POSIX paths, directories, and execute bits" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    try tmp.dir.makeDir("subdir");
+    try tmp.dir.writeFile(.{ .sub_path = "plain.sh", .data = "#!/bin/sh\n" });
+    {
+        var f = try tmp.dir.createFile("run.sh", .{ .mode = 0o755 });
+        defer f.close();
+        try f.writeAll("#!/bin/sh\n");
+    }
+
+    var prev_cwd = try std.fs.cwd().openDir(".", .{});
+    defer prev_cwd.close();
+    try tmp.dir.setAsCwd();
+    defer prev_cwd.setAsCwd() catch {};
+
+    // Relative paths must not panic, directories & non-executable files return false
+    try std.testing.expect(!pathExistsForLookup("./subdir"));
+    try std.testing.expect(!pathExistsForLookup("subdir"));
+    try std.testing.expect(!pathExistsForLookup("./plain.sh"));
+    try std.testing.expect(pathExistsForLookup("./run.sh"));
+    try std.testing.expect(pathExistsForLookup("run.sh"));
+}
+
+test "stripQuotes removes matching quotes only" {
+    try std.testing.expectEqualStrings("hello", stripQuotes("\"hello\""));
+    try std.testing.expectEqualStrings("hello", stripQuotes("'hello'"));
+    try std.testing.expectEqualStrings("\"hello'", stripQuotes("\"hello'"));
+    try std.testing.expectEqualStrings("hello", stripQuotes("hello"));
+    try std.testing.expectEqualStrings("", stripQuotes("\"\""));
+    try std.testing.expectEqualStrings("\"", stripQuotes("\""));
 }

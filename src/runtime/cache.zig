@@ -434,9 +434,26 @@ pub const Cache = struct {
             try out.appendSlice(self.allocator, mtime);
         }
 
-        const cache_file = try std.fs.cwd().createFile(cache_path, .{});
-        defer cache_file.close();
-        try cache_file.writeAll(out.items);
+        // Write to a temporary file and atomically rename into place so a crash
+        // or concurrent reader never sees a truncated cache file.
+        var nonce: [8]u8 = undefined;
+        std.crypto.random.bytes(&nonce);
+        var tmp_name_buf: [32]u8 = undefined;
+        const tmp_name = std.fmt.bufPrint(&tmp_name_buf, "cache.tmp.{x}", .{nonce}) catch "cache.tmp";
+        const tmp_path = try std.fs.path.join(self.allocator, &.{ self.cache_dir, tmp_name });
+        defer self.allocator.free(tmp_path);
+
+        var committed = false;
+        errdefer if (!committed) std.fs.cwd().deleteFile(tmp_path) catch {};
+
+        {
+            const tmp_file = try std.fs.cwd().createFile(tmp_path, .{});
+            defer tmp_file.close();
+            try tmp_file.writeAll(out.items);
+        }
+
+        try std.fs.cwd().rename(tmp_path, cache_path);
+        committed = true;
     }
 };
 
