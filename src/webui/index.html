@@ -41,7 +41,7 @@
           </svg>
           <input type="text" class="search-input" placeholder="Filter recipes..." id="searchInput"
                  aria-label="Filter recipes" autocomplete="off" spellcheck="false">
-          <kbd class="search-kbd" id="searchKbd" aria-hidden="true">Ctrl+K</kbd>
+          <kbd class="search-kbd" id="searchKbd" aria-hidden="true">Ctrl K</kbd>
           <button type="button" class="search-clear" id="searchClear" aria-label="Clear filter" hidden>&times;</button>
         </div>
       </div>
@@ -58,7 +58,7 @@
             <div class="shortcut-item"><span class="shortcut-keys"><kbd>j</kbd><kbd>k</kbd></span><span>Navigate recipes</span></div>
             <div class="shortcut-item"><span class="shortcut-keys"><kbd>Enter</kbd></span><span>Run selected</span></div>
             <div class="shortcut-item"><span class="shortcut-keys"><kbd>Shift</kbd><kbd>Enter</kbd></span><span>Dry run</span></div>
-            <div class="shortcut-item"><span class="shortcut-keys"><kbd>Ctrl+K</kbd></span><span>Filter list</span></div>
+            <div class="shortcut-item"><span class="shortcut-keys"><kbd>Ctrl</kbd><kbd>K</kbd></span><span>Filter list</span></div>
           </div>
         </div>
       </div>
@@ -75,7 +75,7 @@
               Run <span class="btn-kbd">Enter</span>
             </button>
             <button type="button" id="dryRunBtn" class="btn btn-secondary">
-              Dry Run <span class="btn-kbd">⇧↵</span>
+              Dry Run <span class="btn-kbd">Shift + Enter</span>
             </button>
             <button type="button" id="stopBtn" class="btn btn-stop" style="display:none;">
               Stop <span class="btn-kbd">Esc</span>
@@ -125,10 +125,10 @@
 
   <footer class="footer">
     <div class="footer-left">
-      <div class="footer-hint"><kbd>j</kbd><kbd>k</kbd> Navigate</div>
+      <div class="footer-hint"><span class="shortcut-keys"><kbd>j</kbd><kbd>k</kbd></span> Navigate</div>
       <div class="footer-hint"><kbd>Enter</kbd> Run</div>
-      <div class="footer-hint"><kbd>⇧↵</kbd> Dry Run</div>
-      <div class="footer-hint"><kbd>Ctrl+K</kbd> Filter</div>
+      <div class="footer-hint"><span class="shortcut-keys"><kbd>Shift</kbd><kbd>Enter</kbd></span> Dry Run</div>
+      <div class="footer-hint"><span class="shortcut-keys"><kbd>Ctrl</kbd><kbd>K</kbd></span> Filter</div>
     </div>
     <span class="footer-brand">Jake Web UI</span>
   </footer>
