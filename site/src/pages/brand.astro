@@ -4,42 +4,6 @@ import BaseLayout from '../layouts/BaseLayout.astro';
 // Chosen brand elements
 const logo = "{j}";
 
-// All colors for comparison (48px side-by-side)
-const allColors = [
-  // Reds
-  { name: 'Rose 400', hex: '#fb7185', group: 'red' },
-  { name: 'Rose 500 (chosen)', hex: '#f43f5e', group: 'red', chosen: true },
-  { name: 'Rose 600', hex: '#e11d48', group: 'red' },
-  { name: 'Rose 700', hex: '#be123c', group: 'red' },
-  { name: 'Red 400', hex: '#f87171', group: 'red' },
-  { name: 'Red 500', hex: '#ef4444', group: 'red' },
-  { name: 'Red 600', hex: '#dc2626', group: 'red' },
-  { name: 'Crimson', hex: '#dc143c', group: 'red' },
-  { name: 'Fire Brick', hex: '#b22222', group: 'red' },
-  { name: 'Coral', hex: '#ff6b6b', group: 'red' },
-  // Oranges
-  { name: 'Orange 400', hex: '#fb923c', group: 'orange' },
-  { name: 'Orange 500', hex: '#f97316', group: 'orange' },
-  { name: 'Amber 500', hex: '#f59e0b', group: 'orange' },
-  { name: 'Zig Orange', hex: '#f7a41d', group: 'orange' },
-  // Pinks
-  { name: 'Pink 400', hex: '#f472b6', group: 'pink' },
-  { name: 'Pink 500', hex: '#ec4899', group: 'pink' },
-  { name: 'Fuchsia 500', hex: '#d946ef', group: 'pink' },
-  { name: 'Hot Pink', hex: '#ff69b4', group: 'pink' },
-  // Purples & Blues
-  { name: 'Purple 500', hex: '#a855f7', group: 'purple' },
-  { name: 'Violet 500', hex: '#8b5cf6', group: 'purple' },
-  { name: 'Indigo 500', hex: '#6366f1', group: 'purple' },
-  { name: 'Blue 500', hex: '#3b82f6', group: 'blue' },
-  { name: 'Sky 500', hex: '#0ea5e9', group: 'blue' },
-  { name: 'Cyan 500', hex: '#06b6d4', group: 'blue' },
-  // Greens
-  { name: 'Emerald 500', hex: '#10b981', group: 'green' },
-  { name: 'Green 500', hex: '#22c55e', group: 'green' },
-  { name: 'Lime 500', hex: '#84cc16', group: 'green' },
-];
-
 const sizes = [16, 24, 32, 48, 64, 96];
 
 // ============================================================
@@ -273,27 +237,6 @@ const twoToneBadges = badgeLabels.flatMap(({ label, display }) =>
           <div class="text-center hover-lift">
             <div class="bg-jake text-white flex items-center justify-center font-mono font-semibold mb-2" style={`width: ${size}px; height: ${size}px; font-size: ${size * 0.5}px; border-radius: ${size * 0.15}px; font-family: 'Fira Code', monospace;`}>{logo}</div>
             <div class="text-xs text-text-muted">{size}px</div>
-          </div>
-        ))}
-      </div>
-    </section>
-
-    <!-- ============================================================== -->
-    <!-- COLOR COMPARISON -->
-    <!-- ============================================================== -->
-
-    <section class="mb-16">
-      <h2 class="text-2xl font-semibold mb-6 text-jake">Color Comparison</h2>
-      <p class="text-text-secondary mb-6">All colors at 48px for side-by-side comparison</p>
-      <div class="flex flex-wrap gap-4">
-        {allColors.map((c) => (
-          <div class="text-center hover-lift">
-            <div
-              class="w-12 h-12 rounded-xl flex items-center justify-center text-white font-mono font-semibold mb-2"
-              style={`background-color: ${c.hex}; font-family: 'Fira Code', monospace;`}
-            >{logo}</div>
-            <div class="text-xs text-text-muted max-w-[60px] truncate" title={c.name}>{c.name}</div>
-            <div class="text-xs text-text-muted font-mono">{c.hex}</div>
           </div>
         ))}
       </div>

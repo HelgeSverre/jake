@@ -42,7 +42,16 @@ function loadUiState() {
     filter = saved.filter || '';
     selected = saved.selected || null;
     if (filter) $('#searchInput').value = filter;
+    syncSearchChrome();
   } catch (e) { /* corrupt state is not worth breaking the UI over */ }
+}
+
+function syncSearchChrome() {
+  const kbd = $('#searchKbd');
+  const clear = $('#searchClear');
+  const hasFilter = filter.length > 0;
+  if (kbd) kbd.hidden = hasFilter;
+  if (clear) clear.hidden = !hasFilter;
 }
 
 function saveUiState() {
@@ -352,9 +361,22 @@ function appendTaskOutput(id, entry) {
 function setupEvents() {
   $('#searchInput').addEventListener('input', e => {
     filter = e.target.value.toLowerCase();
+    syncSearchChrome();
     renderRecipes();
     saveUiState();
   });
+
+  const searchClear = $('#searchClear');
+  if (searchClear) {
+    searchClear.addEventListener('click', () => {
+      filter = '';
+      $('#searchInput').value = '';
+      syncSearchChrome();
+      renderRecipes();
+      saveUiState();
+      $('#searchInput').focus();
+    });
+  }
 
   // Recipe list: one set of delegated listeners instead of per-item inline
   // handlers (inline handlers break on names containing quotes/backslashes).
@@ -547,7 +569,7 @@ function renderRecipes(restoreFocus = false) {
     const items = groups[group];
     const isCollapsed = collapsedGroups.has(group);
     html += `<div class="recipe-group${isCollapsed ? ' collapsed' : ''}">`;
-    html += `<div class="recipe-group-title" data-group="${escapeHtml(group)}" role="button" aria-expanded="${!isCollapsed}"><svg class="chevron" width="10" height="10" viewBox="0 0 10 10"><path d="M2 3 L5 6 L8 3" stroke="currentColor" stroke-width="1.5" fill="none" stroke-linecap="round"/></svg>${escapeHtml(group)}</div>`;
+    html += `<div class="recipe-group-title" data-group="${escapeHtml(group)}" role="button" aria-expanded="${!isCollapsed}"><svg class="chevron" width="10" height="10" viewBox="0 0 10 10"><path d="M2 3 L5 6 L8 3" stroke="currentColor" stroke-width="1.5" fill="none" stroke-linecap="round"/></svg><span>${escapeHtml(group)}</span><span class="recipe-group-count">${items.length}</span></div>`;
     items.forEach(r => {
       const s = taskState[r.id] || { status: 'pending' };
       const badges = [];
@@ -562,14 +584,14 @@ function renderRecipes(restoreFocus = false) {
           <span class="recipe-icon ${s.status}">${statusIcon(s.status)}</span>
           <span class="recipe-name">${escapeHtml(r.id)}</span>
           ${badges.join('')}
-          <button class="recipe-play" tabindex="-1" title="Run" aria-label="Run ${escapeHtml(r.id)}">&#9654;</button>
+          <button type="button" class="recipe-play" tabindex="-1" title="Run" aria-label="Run ${escapeHtml(r.id)}">&#9654;</button>
         </div>
       `;
     });
     html += `</div>`;
   }
 
-  $('#recipeList').innerHTML = html || '<div style="padding:20px;color:var(--text-muted);text-align:center">No recipes found</div>';
+  $('#recipeList').innerHTML = html || '<div class="recipe-empty">No recipes match filter</div>';
 
   if (restoreFocus && focusedId) {
     const el = $(`.recipe[data-id="${cssEscape(focusedId)}"]`);
@@ -665,7 +687,7 @@ function renderDetail() {
   }
 
   // Group
-  $('#detailGroup').innerHTML = `<span style="color:var(--color-purple)">${escapeHtml(r.group)}</span>`;
+  $('#detailGroup').innerHTML = `<span class="group-pill">${escapeHtml(r.group)}</span>`;
 
   // Parameters
   if (r.params && r.params.length) {
@@ -706,20 +728,21 @@ function renderDetail() {
   renderOutput();
 }
 
-// Single-pass command highlighter: comments win over strings win over keywords.
+// Single-pass command highlighter: comments win over strings, vars, and keywords.
 function highlightCmd(line) {
   if (/^\s*#/.test(line)) {
     return `<span class="comment">${escapeHtml(line)}</span>`;
   }
   let html = '';
   let rest = line;
-  const token = /("[^"]*")|(@\w+)/;
+  const token = /("[^"]*"|'[^']*')|(\{\{[^}]+\}\}|\$[A-Za-z_][A-Za-z0-9_]*)|(@\w+)/;
   while (rest.length) {
     const m = rest.match(token);
     if (!m) { html += escapeHtml(rest); break; }
     html += escapeHtml(rest.slice(0, m.index));
     if (m[1]) html += `<span class="string">${escapeHtml(m[1])}</span>`;
-    else html += `<span class="keyword">${escapeHtml(m[2])}</span>`;
+    else if (m[2]) html += `<span class="variable">${escapeHtml(m[2])}</span>`;
+    else html += `<span class="keyword">${escapeHtml(m[3])}</span>`;
     rest = rest.slice(m.index + m[0].length);
   }
   return html;
@@ -744,6 +767,13 @@ function outputIsSticky(out) {
   return out.scrollHeight - out.scrollTop - out.clientHeight < 40;
 }
 
+function updateOutputCount() {
+  const el = $('#outputCount');
+  if (!el) return;
+  const count = (selected && taskState[selected]?.output?.length) || 0;
+  el.textContent = count > 0 ? `${count} ${count === 1 ? 'line' : 'lines'}` : '';
+}
+
 // Append one line instead of rebuilding the whole pane per message; only
 // follow the tail if the user hasn't scrolled up.
 function appendOutputLine(entry, trimmed) {
@@ -755,6 +785,7 @@ function appendOutputLine(entry, trimmed) {
   if (trimmed && out.firstChild) out.removeChild(out.firstChild);
   out.appendChild(outputLineEl(entry));
   if (sticky) out.scrollTop = out.scrollHeight;
+  updateOutputCount();
 }
 
 function renderOutput() {
@@ -763,7 +794,8 @@ function renderOutput() {
   const out = $('#output');
 
   if (!s.output || s.output.length === 0) {
-    out.innerHTML = '<div class="out-line muted">No output yet. Click Run to execute.</div>';
+    out.innerHTML = '<div class="out-line muted">No output yet. Press Enter or click Run to execute.</div>';
+    updateOutputCount();
     return;
   }
 
@@ -772,6 +804,7 @@ function renderOutput() {
   out.innerHTML = '';
   out.appendChild(frag);
   out.scrollTop = out.scrollHeight;
+  updateOutputCount();
 }
 
 function clearOutput() {
@@ -781,10 +814,21 @@ function clearOutput() {
   }
 }
 
+let copyResetTimer = null;
 function copyOutput() {
   if (!selected || !taskState[selected]) return;
   const text = taskState[selected].output.map(l => l.text).join('\n');
-  navigator.clipboard.writeText(text);
+  const btn = $('#copyBtn');
+  Promise.resolve(navigator.clipboard.writeText(text)).then(() => {
+    if (!btn) return;
+    btn.textContent = 'Copied';
+    btn.classList.add('copied');
+    clearTimeout(copyResetTimer);
+    copyResetTimer = setTimeout(() => {
+      btn.textContent = 'Copy';
+      btn.classList.remove('copied');
+    }, 1500);
+  }).catch(() => {});
 }
 
 // ============================================================================

@@ -3,18 +3,25 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Jake - Web UI</title>
+  <meta name="theme-color" content="#09090b">
+  <title>Jake — Web UI</title>
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
 <div id="app">
   <header class="header">
-    <div class="logo"><span class="logo-icon">{j}</span><span>Jake</span></div>
-    <span class="header-path" id="headerPath">Jakefile</span>
+    <div class="header-left">
+      <div class="logo">
+        <span class="logo-icon">{j}</span>
+        <span class="logo-word">Jake</span>
+      </div>
+      <span class="header-sep" aria-hidden="true">/</span>
+      <span class="header-path" id="headerPath">Jakefile</span>
+    </div>
     <div class="header-right">
-      <span id="elapsed" class="elapsed">0.00s</span>
-      <div class="status-pill">
-        <div id="statusDot" class="status-dot"></div>
+      <span id="elapsed" class="elapsed" aria-label="Elapsed run time">0.00s</span>
+      <div class="status-pill" id="statusPill">
+        <span id="statusDot" class="status-dot"></span>
         <span id="statusText">Connecting...</span>
       </div>
     </div>
@@ -27,82 +34,112 @@
         <span class="sidebar-count" id="recipeCount">0</span>
       </div>
       <div class="search-box">
-        <input type="text" class="search-input" placeholder="Filter... (Ctrl+K)" id="searchInput"
-               aria-label="Filter recipes">
+        <div class="search-field">
+          <svg class="search-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="8"></circle>
+            <path d="m21 21-4.3-4.3"></path>
+          </svg>
+          <input type="text" class="search-input" placeholder="Filter recipes..." id="searchInput"
+                 aria-label="Filter recipes" autocomplete="off" spellcheck="false">
+          <kbd class="search-kbd" id="searchKbd" aria-hidden="true">Ctrl+K</kbd>
+          <button type="button" class="search-clear" id="searchClear" aria-label="Clear filter" hidden>&times;</button>
+        </div>
       </div>
       <div id="recipeList" class="recipe-list" role="listbox" aria-labelledby="recipeListLabel"></div>
     </aside>
 
-    <div class="content">
+    <section class="content">
       <div id="emptyState" class="empty-state">
-        <div class="empty-icon">{j}</div>
-        <div>Select a recipe to view details</div>
-        <div class="empty-hint">Use <kbd>j</kbd> <kbd>k</kbd> to navigate, <kbd>Enter</kbd> to run</div>
+        <div class="empty-card">
+          <div class="empty-icon">{j}</div>
+          <h1 class="empty-title">Select a recipe to inspect or run</h1>
+          <p class="empty-sub">Pick a recipe from the sidebar or jump straight in with the keyboard.</p>
+          <div class="empty-shortcuts">
+            <div class="shortcut-item"><span class="shortcut-keys"><kbd>j</kbd><kbd>k</kbd></span><span>Navigate recipes</span></div>
+            <div class="shortcut-item"><span class="shortcut-keys"><kbd>Enter</kbd></span><span>Run selected</span></div>
+            <div class="shortcut-item"><span class="shortcut-keys"><kbd>Shift</kbd><kbd>Enter</kbd></span><span>Dry run</span></div>
+            <div class="shortcut-item"><span class="shortcut-keys"><kbd>Ctrl+K</kbd></span><span>Filter list</span></div>
+          </div>
+        </div>
       </div>
 
       <div id="detailPanel" class="detail-panel">
         <div class="detail-header">
-          <span id="detailName" class="detail-name"></span>
-          <span id="detailStatus" class="detail-status"></span>
-          <span id="detailTime" class="detail-time"></span>
+          <div class="detail-title-group">
+            <span id="detailName" class="detail-name"></span>
+            <span id="detailStatus" class="detail-status"></span>
+            <span id="detailTime" class="detail-time"></span>
+          </div>
+          <div class="action-bar">
+            <button type="button" id="runBtn" class="btn btn-primary">
+              Run <span class="btn-kbd">Enter</span>
+            </button>
+            <button type="button" id="dryRunBtn" class="btn btn-secondary">
+              Dry Run <span class="btn-kbd">⇧↵</span>
+            </button>
+            <button type="button" id="stopBtn" class="btn btn-stop" style="display:none;">
+              Stop <span class="btn-kbd">Esc</span>
+            </button>
+          </div>
         </div>
+
         <div class="detail-body">
-          <div id="detailDesc" class="detail-desc"></div>
-          <div class="detail-row">
-            <div class="detail-section">
-              <div class="detail-label">Dependencies</div>
-              <div id="detailDeps" class="detail-value"></div>
-            </div>
-            <div class="detail-section">
-              <div class="detail-label">Group</div>
-              <div id="detailGroup" class="detail-value"></div>
+          <div class="detail-meta-bar">
+            <div id="detailDesc" class="detail-desc"></div>
+            <div class="detail-chips">
+              <div class="meta-chip">
+                <span class="detail-label">Group</span>
+                <span id="detailGroup" class="detail-value"></span>
+              </div>
+              <div class="meta-chip meta-chip-deps">
+                <span class="detail-label">Dependencies</span>
+                <div id="detailDeps" class="detail-value"></div>
+              </div>
             </div>
           </div>
-          <div id="paramsSection" style="display:none;">
+
+          <div id="paramsSection" class="params-section" style="display:none;">
             <div class="detail-label">Parameters</div>
             <div id="paramsList" class="params-list"></div>
           </div>
+
           <div id="cmdBlock" class="cmd-block"></div>
-        </div>
-        <div class="action-bar">
-          <button id="runBtn" class="btn btn-primary">
-            Run <span class="btn-kbd">Enter</span>
-          </button>
-          <button id="dryRunBtn" class="btn btn-secondary">
-            Dry Run <span class="btn-kbd">Shift+Enter</span>
-          </button>
-          <button id="stopBtn" class="btn btn-stop" style="display:none;">
-            Stop <span class="btn-kbd">Esc</span>
-          </button>
         </div>
       </div>
 
       <div id="outputSection" class="output-section" style="display:none;">
         <div class="output-header">
-          <span class="output-title">Output</span>
+          <div class="output-header-left">
+            <span class="output-title">Output</span>
+            <span class="output-meta" id="outputCount"></span>
+          </div>
           <div class="output-actions">
-            <button class="output-btn" id="copyBtn">Copy</button>
-            <button class="output-btn" id="clearBtn">Clear</button>
+            <button type="button" class="output-btn" id="copyBtn">Copy</button>
+            <button type="button" class="output-btn" id="clearBtn">Clear</button>
           </div>
         </div>
         <div id="output" class="output" role="log" aria-label="Recipe output"></div>
       </div>
-    </div>
+    </section>
   </main>
 
   <footer class="footer">
     <div class="footer-left">
       <div class="footer-hint"><kbd>j</kbd><kbd>k</kbd> Navigate</div>
       <div class="footer-hint"><kbd>Enter</kbd> Run</div>
-      <div class="footer-hint"><kbd>Ctrl+K</kbd> Search</div>
+      <div class="footer-hint"><kbd>⇧↵</kbd> Dry Run</div>
+      <div class="footer-hint"><kbd>Ctrl+K</kbd> Filter</div>
     </div>
-    <span>Jake Web UI</span>
+    <span class="footer-brand">Jake Web UI</span>
   </footer>
 </div>
 
 <div id="confirmOverlay" class="confirm-overlay" role="dialog" aria-modal="true" aria-labelledby="confirmTask" aria-describedby="confirmMessage">
   <div class="confirm-modal">
-    <div class="confirm-label">Confirmation Required</div>
+    <div class="confirm-header">
+      <span class="confirm-badge">Confirm</span>
+      <span class="confirm-label">Confirmation Required</span>
+    </div>
     <div id="confirmTask" class="confirm-task"></div>
     <div id="confirmMessage" class="confirm-message"></div>
     <div class="confirm-actions">
