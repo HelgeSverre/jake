@@ -25,7 +25,6 @@ const readExact = websocket.readExact;
 const ExecutionRequest = protocol.ExecutionRequest;
 const ConfirmResponse = protocol.ConfirmResponse;
 const ClientCommand = protocol.ClientCommand;
-const appendJsonEscaped = protocol.appendJsonEscaped;
 const parseClientCommand = protocol.parseClientCommand;
 const serializeEvent = protocol.serializeEvent;
 
@@ -210,115 +209,10 @@ pub const WebUIServer = struct {
 
     /// Build and cache the init message JSON with recipe data
     fn getInitMessage(self: *WebUIServer) ![]const u8 {
-        // Return cached message if available
         if (self.init_message) |msg| {
             return msg;
         }
-
-        // Build JSON message
-        var json: std.ArrayListUnmanaged(u8) = .empty;
-        errdefer json.deinit(self.allocator);
-
-        try json.appendSlice(self.allocator, "{\"type\":\"init\",\"recipes\":[");
-
-        var first = true;
-        for (self.recipes) |recipe| {
-            // Skip private recipes (same as --list behavior)
-            if (recipe.isPrivate()) continue;
-
-            if (!first) try json.append(self.allocator, ',');
-            first = false;
-
-            try json.appendSlice(self.allocator, "{\"name\":\"");
-            try appendJsonEscaped(self.allocator, &json, recipe.name);
-            try json.appendSlice(self.allocator, "\"");
-
-            // Description
-            if (recipe.description) |desc| {
-                try json.appendSlice(self.allocator, ",\"desc\":\"");
-                try appendJsonEscaped(self.allocator, &json, desc);
-                try json.appendSlice(self.allocator, "\"");
-            } else if (recipe.doc_comment) |doc| {
-                try json.appendSlice(self.allocator, ",\"desc\":\"");
-                try appendJsonEscaped(self.allocator, &json, doc);
-                try json.appendSlice(self.allocator, "\"");
-            }
-
-            // Group
-            if (recipe.group) |group| {
-                try json.appendSlice(self.allocator, ",\"group\":\"");
-                try appendJsonEscaped(self.allocator, &json, group);
-                try json.appendSlice(self.allocator, "\"");
-            }
-
-            // Is default
-            if (recipe.is_default) {
-                try json.appendSlice(self.allocator, ",\"default\":true");
-            }
-
-            // Dependencies
-            if (recipe.dependencies.len > 0) {
-                try json.appendSlice(self.allocator, ",\"deps\":[");
-                for (recipe.dependencies, 0..) |dep, j| {
-                    if (j > 0) try json.append(self.allocator, ',');
-                    try json.appendSlice(self.allocator, "\"");
-                    try appendJsonEscaped(self.allocator, &json, dep);
-                    try json.appendSlice(self.allocator, "\"");
-                }
-                try json.appendSlice(self.allocator, "]");
-            }
-
-            // Parameters
-            if (recipe.params.len > 0) {
-                try json.appendSlice(self.allocator, ",\"params\":[");
-                for (recipe.params, 0..) |param, j| {
-                    if (j > 0) try json.append(self.allocator, ',');
-                    try json.appendSlice(self.allocator, "{\"name\":\"");
-                    try appendJsonEscaped(self.allocator, &json, param.name);
-                    try json.appendSlice(self.allocator, "\"");
-                    if (param.default) |def| {
-                        try json.appendSlice(self.allocator, ",\"default\":\"");
-                        try appendJsonEscaped(self.allocator, &json, def);
-                        try json.appendSlice(self.allocator, "\"");
-                    }
-                    try json.appendSlice(self.allocator, "}");
-                }
-                try json.appendSlice(self.allocator, "]");
-            }
-
-            // Commands
-            if (recipe.commands.len > 0) {
-                try json.appendSlice(self.allocator, ",\"cmd\":[");
-                for (recipe.commands, 0..) |cmd, j| {
-                    if (j > 0) try json.append(self.allocator, ',');
-                    try json.appendSlice(self.allocator, "\"");
-                    try appendJsonEscaped(self.allocator, &json, cmd.line);
-                    try json.appendSlice(self.allocator, "\"");
-                }
-                try json.appendSlice(self.allocator, "]");
-            }
-
-            // External kind (for Makefile/Justfile recipes)
-            if (recipe.origin) |origin| {
-                if (origin.external_kind) |kind| {
-                    try json.appendSlice(self.allocator, ",\"external\":\"");
-                    try json.appendSlice(self.allocator, switch (kind) {
-                        .makefile => "Makefile",
-                        .justfile => "Justfile",
-                    });
-                    try json.appendSlice(self.allocator, "\"");
-                }
-            }
-
-            try json.appendSlice(self.allocator, "}");
-        }
-
-        // Keep the `variables` key as an empty object for schema compatibility
-        // without exposing potentially sensitive Jakefile variables over /ws.
-        try json.appendSlice(self.allocator, "],\"variables\":{}}");
-
-        // Cache and return
-        self.init_message = try json.toOwnedSlice(self.allocator);
+        self.init_message = try protocol.serializeInit(self.allocator, self.recipes);
         return self.init_message.?;
     }
 
@@ -532,12 +426,18 @@ pub const WebUIServer = struct {
         }
     }
 
+    fn sendError(self: *WebUIServer, client: *WebSocketClient, message: []const u8) void {
+        const json = protocol.serializeError(self.allocator, message) catch return;
+        defer self.allocator.free(json);
+        client.sendText(json) catch {};
+    }
+
     /// Handle a JSON command from a WebSocket client.
     /// Request rejections go only to the requesting client — broadcasting them
     /// would make other clients mark their own healthy runs as failed.
     fn handleClientCommand(self: *WebUIServer, client: *WebSocketClient, payload: []const u8) void {
         const command = parseClientCommand(self.allocator, payload) catch {
-            client.sendText("{\"type\":\"error\",\"message\":\"Invalid command payload\"}") catch {};
+            self.sendError(client, "Invalid command payload");
             return;
         };
 
@@ -550,18 +450,18 @@ pub const WebUIServer = struct {
                 self.execution_mutex.lock();
                 defer self.execution_mutex.unlock();
                 if (self.execution_active.load(.acquire)) {
-                    client.sendText("{\"type\":\"error\",\"message\":\"A task is already running\"}") catch {};
+                    self.sendError(client, "A task is already running");
                     return;
                 }
 
                 if (self.jakefile == null or self.index == null or self.runtime == null) {
-                    client.sendText("{\"type\":\"error\",\"message\":\"No Jakefile loaded\"}") catch {};
+                    self.sendError(client, "No Jakefile loaded");
                     return;
                 }
 
                 if (self.index.?.getRecipe(request.task_name)) |recipe| {
                     if (recipe.isPrivate()) {
-                        client.sendText("{\"type\":\"error\",\"message\":\"Cannot run private recipe\"}") catch {};
+                        self.sendError(client, "Cannot run private recipe");
                         return;
                     }
                 }
@@ -584,7 +484,7 @@ pub const WebUIServer = struct {
 
                 self.execution_thread = std.Thread.spawn(.{}, executeRecipeThread, .{ self, request }) catch {
                     self.finishRun(true);
-                    client.sendText("{\"type\":\"error\",\"message\":\"Failed to start execution thread\"}") catch {};
+                    self.sendError(client, "Failed to start execution thread");
                     return;
                 };
                 request_owned = false;
@@ -770,13 +670,13 @@ pub const WebUIServer = struct {
         // Emit one summary after executor teardown and any final diagnostics.
         // Parallel execution may not supply executor counters, so retain the
         // counts observed on the actual task lifecycle events as a fallback.
-        const json = std.json.Stringify.valueAlloc(self.allocator, .{
-            .type = "summary",
-            .recipe = self.run_recipe,
-            .tasks_run = @max(summary.tasks_run, observed_tasks),
-            .tasks_failed = @max(summary.tasks_failed, self.tasks_failed, @as(usize, if (failed) 1 else 0)),
-            .total_ms = summary.total_ms,
-        }, .{}) catch null;
+        const json = protocol.serializeSummary(
+            self.allocator,
+            self.run_recipe,
+            @max(summary.tasks_run, observed_tasks),
+            @max(summary.tasks_failed, self.tasks_failed, @as(usize, if (failed) 1 else 0)),
+            summary.total_ms,
+        ) catch null;
         if (json) |msg| {
             defer self.allocator.free(msg);
             for (self.clients.items) |client| client.sendText(msg) catch client.shutdown();
@@ -789,13 +689,12 @@ pub const WebUIServer = struct {
     }
 
     fn sendRunStateLocked(self: *WebUIServer, client: *WebSocketClient) !void {
-        const json = try std.json.Stringify.valueAlloc(self.allocator, .{
-            .type = "run_state",
-            .running = self.run_recipe != null,
-            .recipe = self.run_recipe,
-            .started_ms = self.run_started_ms,
-            .active_tasks = self.active_tasks.items,
-        }, .{});
+        const json = try protocol.serializeRunState(
+            self.allocator,
+            self.run_recipe,
+            self.run_started_ms,
+            self.active_tasks.items,
+        );
         defer self.allocator.free(json);
         try client.sendText(json);
     }
@@ -916,20 +815,9 @@ pub const WebUIServer = struct {
     }
 
     fn sendConfirmMessage(self: *WebUIServer, client: *WebSocketClient, pending: PendingConfirm) !void {
-        var json: std.ArrayListUnmanaged(u8) = .empty;
-        defer json.deinit(self.allocator);
-
-        try json.appendSlice(self.allocator, "{\"type\":\"confirm\",\"confirmId\":");
-        var buf: [32]u8 = undefined;
-        const id_str = try std.fmt.bufPrint(&buf, "{d}", .{pending.id});
-        try json.appendSlice(self.allocator, id_str);
-        try json.appendSlice(self.allocator, ",\"task\":\"");
-        try appendJsonEscaped(self.allocator, &json, pending.task_name);
-        try json.appendSlice(self.allocator, "\",\"message\":\"");
-        try appendJsonEscaped(self.allocator, &json, pending.message);
-        try json.appendSlice(self.allocator, "\"}");
-
-        try client.sendText(json.items);
+        const json = try protocol.serializeConfirm(self.allocator, pending.id, pending.task_name, pending.message);
+        defer self.allocator.free(json);
+        try client.sendText(json);
     }
 
     fn cancelPendingConfirm(self: *WebUIServer) void {
@@ -1757,14 +1645,4 @@ test "WebUIServer rejects cross-origin WebSocket upgrades with 403" {
     var resp_buf: [256]u8 = undefined;
     const n = try client.read(&resp_buf);
     try std.testing.expect(std.mem.startsWith(u8, resp_buf[0..n], "HTTP/1.1 403 Forbidden"));
-}
-
-test "appendJsonEscaped sanitizes invalid UTF-8 bytes" {
-    var out: std.ArrayListUnmanaged(u8) = .empty;
-    defer out.deinit(std.testing.allocator);
-
-    const raw = "ok \xff\xfe café";
-    try appendJsonEscaped(std.testing.allocator, &out, raw);
-    try std.testing.expect(std.unicode.utf8ValidateSlice(out.items));
-    try std.testing.expectEqualStrings("ok \xef\xbf\xbd\xef\xbf\xbd café", out.items);
 }

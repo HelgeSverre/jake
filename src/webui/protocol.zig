@@ -2,6 +2,7 @@
 
 const std = @import("std");
 const event_emitter = @import("../output/event_emitter.zig");
+const parser = @import("../frontend/parser.zig");
 
 pub const ExecutionRequest = struct {
     task_name: []u8,
@@ -28,51 +29,142 @@ pub const ClientCommand = union(enum) {
     stop: void,
 };
 
-/// Append a string to an ArrayListUnmanaged with JSON escaping and UTF-8
-/// sanitization (replaces invalid UTF-8 bytes with U+FFFD so binary command
-/// output cannot cause browsers to close the WebSocket with code 1007).
-pub fn appendJsonEscaped(allocator: std.mem.Allocator, list: *std.ArrayListUnmanaged(u8), str: []const u8) !void {
+/// Wrapper around raw bytes that always serializes as a valid UTF-8 JSON string,
+/// replacing invalid UTF-8 bytes with U+FFFD (instead of `std.json`'s default
+/// fallback of encoding non-UTF-8 `[]const u8` slices as integer arrays).
+/// This guarantees WebSocket text frames remain valid UTF-8 per RFC 6455.
+pub const LossyUtf8 = struct {
+    bytes: []const u8,
+
+    pub fn jsonStringify(self: LossyUtf8, jw: *std.json.Stringify) !void {
+        if (std.unicode.utf8ValidateSlice(self.bytes)) {
+            try jw.write(self.bytes);
+            return;
+        }
+        try jw.beginWriteRaw();
+        try jw.writer.writeByte('"');
+        try writeSanitizedJsonChars(self.bytes, jw.options, jw.writer);
+        try jw.writer.writeByte('"');
+        jw.endWriteRaw();
+    }
+};
+
+pub const LossyUtf8Slice = struct {
+    items: []const []const u8,
+
+    pub fn jsonStringify(self: LossyUtf8Slice, jw: *std.json.Stringify) !void {
+        try jw.beginArray();
+        for (self.items) |item| {
+            try jw.write(lossy(item));
+        }
+        try jw.endArray();
+    }
+};
+
+fn lossy(bytes: []const u8) LossyUtf8 {
+    return .{ .bytes = bytes };
+}
+
+fn lossyOpt(bytes: ?[]const u8) ?LossyUtf8 {
+    return if (bytes) |b| .{ .bytes = b } else null;
+}
+
+fn writeSanitizedJsonChars(bytes: []const u8, options: std.json.Stringify.Options, writer: *std.io.Writer) !void {
     const replacement = "\xef\xbf\xbd"; // U+FFFD
+    var valid_start: usize = 0;
     var i: usize = 0;
-    while (i < str.len) {
-        const c = str[i];
+    while (i < bytes.len) {
+        const c = bytes[i];
         if (c < 0x80) {
-            switch (c) {
-                '"' => try list.appendSlice(allocator, "\\\""),
-                '\\' => try list.appendSlice(allocator, "\\\\"),
-                '\n' => try list.appendSlice(allocator, "\\n"),
-                '\r' => try list.appendSlice(allocator, "\\r"),
-                '\t' => try list.appendSlice(allocator, "\\t"),
-                else => {
-                    if (c < 0x20) {
-                        try list.appendSlice(allocator, "\\u00");
-                        const hex = "0123456789abcdef";
-                        try list.append(allocator, hex[c >> 4]);
-                        try list.append(allocator, hex[c & 0x0F]);
-                    } else {
-                        try list.append(allocator, c);
-                    }
-                },
-            }
             i += 1;
-        } else {
-            const seq_len = std.unicode.utf8ByteSequenceLength(c) catch {
-                try list.appendSlice(allocator, replacement);
-                i += 1;
-                continue;
-            };
-            if (i + seq_len <= str.len) {
-                if (std.unicode.utf8Decode(str[i .. i + seq_len])) |_| {
-                    try list.appendSlice(allocator, str[i .. i + seq_len]);
+            continue;
+        }
+        if (std.unicode.utf8ByteSequenceLength(c)) |seq_len| {
+            if (i + seq_len <= bytes.len) {
+                if (std.unicode.utf8Decode(bytes[i .. i + seq_len])) |_| {
                     i += seq_len;
                     continue;
                 } else |_| {}
             }
-            try list.appendSlice(allocator, replacement);
-            i += 1;
+        } else |_| {}
+
+        if (valid_start < i) {
+            try std.json.Stringify.encodeJsonStringChars(bytes[valid_start..i], options, writer);
         }
+        try std.json.Stringify.encodeJsonStringChars(replacement, options, writer);
+        i += 1;
+        valid_start = i;
+    }
+    if (valid_start < bytes.len) {
+        try std.json.Stringify.encodeJsonStringChars(bytes[valid_start..], options, writer);
     }
 }
+
+const EmptyObject = struct {};
+
+const ParamJson = struct {
+    name: LossyUtf8,
+    default: ?LossyUtf8,
+};
+
+const ParamsJson = struct {
+    items: []const parser.Recipe.Param,
+
+    pub fn jsonStringify(self: ParamsJson, jw: *std.json.Stringify) !void {
+        try jw.beginArray();
+        for (self.items) |param| {
+            try jw.write(ParamJson{
+                .name = lossy(param.name),
+                .default = lossyOpt(param.default),
+            });
+        }
+        try jw.endArray();
+    }
+};
+
+const CommandsJson = struct {
+    items: []const parser.Recipe.Command,
+
+    pub fn jsonStringify(self: CommandsJson, jw: *std.json.Stringify) !void {
+        try jw.beginArray();
+        for (self.items) |cmd| {
+            try jw.write(lossy(cmd.line));
+        }
+        try jw.endArray();
+    }
+};
+
+const RecipesJson = struct {
+    items: []const parser.Recipe,
+
+    pub fn jsonStringify(self: RecipesJson, jw: *std.json.Stringify) !void {
+        try jw.beginArray();
+        for (self.items) |recipe| {
+            // Skip private recipes (same as --list behavior)
+            if (recipe.isPrivate()) continue;
+
+            const external: ?[]const u8 = if (recipe.origin) |origin|
+                if (origin.external_kind) |kind| switch (kind) {
+                    .makefile => "Makefile",
+                    .justfile => "Justfile",
+                } else null
+            else
+                null;
+
+            try jw.write(.{
+                .name = lossy(recipe.name),
+                .desc = lossyOpt(recipe.description orelse recipe.doc_comment),
+                .group = lossyOpt(recipe.group),
+                .default = if (recipe.is_default) @as(?bool, true) else null,
+                .deps = if (recipe.dependencies.len > 0) @as(?LossyUtf8Slice, .{ .items = recipe.dependencies }) else null,
+                .params = if (recipe.params.len > 0) @as(?ParamsJson, .{ .items = recipe.params }) else null,
+                .cmd = if (recipe.commands.len > 0) @as(?CommandsJson, .{ .items = recipe.commands }) else null,
+                .external = external,
+            });
+        }
+        try jw.endArray();
+    }
+};
 
 pub fn parseClientCommand(allocator: std.mem.Allocator, payload: []const u8) !ClientCommand {
     const parsed = try std.json.parseFromSlice(std.json.Value, allocator, payload, .{});
@@ -161,63 +253,198 @@ pub fn parseClientCommand(allocator: std.mem.Allocator, payload: []const u8) !Cl
     };
 }
 
+pub fn serializeInit(allocator: std.mem.Allocator, recipes: []const parser.Recipe) ![]u8 {
+    // Keep the `variables` key as an empty object for schema compatibility
+    // without exposing potentially sensitive Jakefile variables over /ws.
+    return std.json.Stringify.valueAlloc(allocator, .{
+        .type = "init",
+        .recipes = RecipesJson{ .items = recipes },
+        .variables = EmptyObject{},
+    }, .{ .emit_null_optional_fields = false });
+}
+
 pub fn serializeEvent(allocator: std.mem.Allocator, event: event_emitter.Event) ![]u8 {
-    var json: std.ArrayListUnmanaged(u8) = .empty;
-    errdefer json.deinit(allocator);
+    return switch (event) {
+        .task_start => |e| std.json.Stringify.valueAlloc(allocator, .{
+            .type = "task_start",
+            .name = lossy(e.name),
+            .deps = LossyUtf8Slice{ .items = e.deps },
+        }, .{}),
+        .command_start => |e| std.json.Stringify.valueAlloc(allocator, .{
+            .type = "command",
+            .task = lossy(e.task),
+            .cmd = lossy(e.command),
+        }, .{}),
+        .command_output => |e| std.json.Stringify.valueAlloc(allocator, .{
+            .type = "output",
+            .task = lossy(e.task),
+            .line = lossy(e.line),
+            .stderr = e.is_stderr,
+        }, .{}),
+        .task_complete => |e| std.json.Stringify.valueAlloc(allocator, .{
+            .type = "task_complete",
+            .name = lossy(e.name),
+            .success = e.success,
+            .duration_ms = e.duration_ms,
+        }, .{}),
+        .execution_summary => |e| std.json.Stringify.valueAlloc(allocator, .{
+            .type = "summary",
+            .tasks_run = e.tasks_run,
+            .tasks_failed = e.tasks_failed,
+            .total_ms = e.total_ms,
+        }, .{}),
+    };
+}
 
-    switch (event) {
-        .task_start => |e| {
-            try json.appendSlice(allocator, "{\"type\":\"task_start\",\"name\":\"");
-            try appendJsonEscaped(allocator, &json, e.name);
-            try json.appendSlice(allocator, "\",\"deps\":[");
-            for (e.deps, 0..) |dep, i| {
-                if (i > 0) try json.append(allocator, ',');
-                try json.append(allocator, '"');
-                try appendJsonEscaped(allocator, &json, dep);
-                try json.append(allocator, '"');
-            }
-            try json.appendSlice(allocator, "]}");
-        },
-        .command_start => |e| {
-            try json.appendSlice(allocator, "{\"type\":\"command\",\"task\":\"");
-            try appendJsonEscaped(allocator, &json, e.task);
-            try json.appendSlice(allocator, "\",\"cmd\":\"");
-            try appendJsonEscaped(allocator, &json, e.command);
-            try json.appendSlice(allocator, "\"}");
-        },
-        .command_output => |e| {
-            try json.appendSlice(allocator, "{\"type\":\"output\",\"task\":\"");
-            try appendJsonEscaped(allocator, &json, e.task);
-            try json.appendSlice(allocator, "\",\"line\":\"");
-            try appendJsonEscaped(allocator, &json, e.line);
-            try json.appendSlice(allocator, "\",\"stderr\":");
-            try json.appendSlice(allocator, if (e.is_stderr) "true}" else "false}");
-        },
-        .task_complete => |e| {
-            try json.appendSlice(allocator, "{\"type\":\"task_complete\",\"name\":\"");
-            try appendJsonEscaped(allocator, &json, e.name);
-            try json.appendSlice(allocator, "\",\"success\":");
-            try json.appendSlice(allocator, if (e.success) "true" else "false");
-            try json.appendSlice(allocator, ",\"duration_ms\":");
-            var buf: [32]u8 = undefined;
-            const duration_str = std.fmt.bufPrint(&buf, "{d}", .{e.duration_ms}) catch "0";
-            try json.appendSlice(allocator, duration_str);
-            try json.append(allocator, '}');
-        },
-        .execution_summary => |e| {
-            try json.appendSlice(allocator, "{\"type\":\"summary\",\"tasks_run\":");
-            var buf: [32]u8 = undefined;
-            const tasks_run_str = std.fmt.bufPrint(&buf, "{d}", .{e.tasks_run}) catch "0";
-            try json.appendSlice(allocator, tasks_run_str);
-            try json.appendSlice(allocator, ",\"tasks_failed\":");
-            const tasks_failed_str = std.fmt.bufPrint(&buf, "{d}", .{e.tasks_failed}) catch "0";
-            try json.appendSlice(allocator, tasks_failed_str);
-            try json.appendSlice(allocator, ",\"total_ms\":");
-            const total_ms_str = std.fmt.bufPrint(&buf, "{d}", .{e.total_ms}) catch "0";
-            try json.appendSlice(allocator, total_ms_str);
-            try json.append(allocator, '}');
-        },
-    }
+pub fn serializeConfirm(allocator: std.mem.Allocator, confirm_id: u64, task_name: []const u8, message: []const u8) ![]u8 {
+    return std.json.Stringify.valueAlloc(allocator, .{
+        .type = "confirm",
+        .confirmId = confirm_id,
+        .task = lossy(task_name),
+        .message = lossy(message),
+    }, .{});
+}
 
-    return json.toOwnedSlice(allocator);
+pub fn serializeSummary(
+    allocator: std.mem.Allocator,
+    recipe: ?[]const u8,
+    tasks_run: usize,
+    tasks_failed: usize,
+    total_ms: u64,
+) ![]u8 {
+    return std.json.Stringify.valueAlloc(allocator, .{
+        .type = "summary",
+        .recipe = lossyOpt(recipe),
+        .tasks_run = tasks_run,
+        .tasks_failed = tasks_failed,
+        .total_ms = total_ms,
+    }, .{});
+}
+
+pub fn serializeRunState(
+    allocator: std.mem.Allocator,
+    recipe: ?[]const u8,
+    started_ms: i64,
+    active_tasks: []const []const u8,
+) ![]u8 {
+    return std.json.Stringify.valueAlloc(allocator, .{
+        .type = "run_state",
+        .running = recipe != null,
+        .recipe = lossyOpt(recipe),
+        .started_ms = started_ms,
+        .active_tasks = LossyUtf8Slice{ .items = active_tasks },
+    }, .{});
+}
+
+pub fn serializeError(allocator: std.mem.Allocator, message: []const u8) ![]u8 {
+    return std.json.Stringify.valueAlloc(allocator, .{
+        .type = "error",
+        .message = lossy(message),
+    }, .{});
+}
+
+test "LossyUtf8 sanitizes invalid UTF-8 bytes and escapes JSON characters" {
+    const allocator = std.testing.allocator;
+    const raw = "ok \"hi\"\n\xff\xfe café\x01";
+    const json = try std.json.Stringify.valueAlloc(allocator, lossy(raw), .{});
+    defer allocator.free(json);
+
+    try std.testing.expect(std.unicode.utf8ValidateSlice(json));
+    try std.testing.expectEqualStrings("\"ok \\\"hi\\\"\\n\xef\xbf\xbd\xef\xbf\xbd café\\u0001\"", json);
+}
+
+test "serializeConfirm produces valid JSON with escaped fields" {
+    const allocator = std.testing.allocator;
+    const json = try serializeConfirm(allocator, 42, "deploy", "Push \"prod\"?\nReally?");
+    defer allocator.free(json);
+
+    try std.testing.expectEqualStrings(
+        "{\"type\":\"confirm\",\"confirmId\":42,\"task\":\"deploy\",\"message\":\"Push \\\"prod\\\"?\\nReally?\"}",
+        json,
+    );
+}
+
+test "serializeEvent sanitizes binary output lines into valid UTF-8 JSON" {
+    const allocator = std.testing.allocator;
+    const json = try serializeEvent(allocator, .{ .command_output = .{
+        .task = "build",
+        .line = "bad \xff byte",
+        .is_stderr = true,
+    } });
+    defer allocator.free(json);
+
+    try std.testing.expect(std.unicode.utf8ValidateSlice(json));
+    try std.testing.expectEqualStrings(
+        "{\"type\":\"output\",\"task\":\"build\",\"line\":\"bad \xef\xbf\xbd byte\",\"stderr\":true}",
+        json,
+    );
+}
+
+test "serializeInit omits null optional fields and skips private recipes" {
+    const allocator = std.testing.allocator;
+    const params = [_]parser.Recipe.Param{
+        .{ .name = "env", .default = "prod" },
+        .{ .name = "tag", .default = null },
+    };
+    const cmds = [_]parser.Recipe.Command{
+        .{ .line = "echo \"hello\"", .directive = null },
+    };
+    const recipes = [_]parser.Recipe{
+        .{
+            .name = "build",
+            .kind = .task,
+            .dependencies = &.{"lint"},
+            .file_deps = &.{},
+            .output = null,
+            .params = &params,
+            .commands = &cmds,
+            .pre_hooks = &.{},
+            .post_hooks = &.{},
+            .on_error_hooks = &.{},
+            .doc_comment = null,
+            .is_default = true,
+            .aliases = &.{},
+            .group = "dev",
+            .description = "Build app",
+            .shell = null,
+            .working_dir = null,
+            .only_os = &.{},
+            .quiet = false,
+            .hidden = false,
+            .needs = &.{},
+            .timeout_seconds = null,
+        },
+        .{
+            .name = "_secret",
+            .kind = .task,
+            .dependencies = &.{},
+            .file_deps = &.{},
+            .output = null,
+            .params = &.{},
+            .commands = &.{},
+            .pre_hooks = &.{},
+            .post_hooks = &.{},
+            .on_error_hooks = &.{},
+            .doc_comment = null,
+            .is_default = false,
+            .aliases = &.{},
+            .group = null,
+            .description = null,
+            .shell = null,
+            .working_dir = null,
+            .only_os = &.{},
+            .quiet = false,
+            .hidden = false,
+            .needs = &.{},
+            .timeout_seconds = null,
+        },
+    };
+
+    const json = try serializeInit(allocator, &recipes);
+    defer allocator.free(json);
+
+    try std.testing.expectEqualStrings(
+        "{\"type\":\"init\",\"recipes\":[{\"name\":\"build\",\"desc\":\"Build app\",\"group\":\"dev\",\"default\":true,\"deps\":[\"lint\"],\"params\":[{\"name\":\"env\",\"default\":\"prod\"},{\"name\":\"tag\"}],\"cmd\":[\"echo \\\"hello\\\"\"]}],\"variables\":{}}",
+        json,
+    );
 }
