@@ -54,7 +54,7 @@ name, interspersed with recipe arguments (clap-style). `jake build -v`,
 | `--type TYPE`           |       | Filter recipes by type (`task`, `file`, `simple`, `external`) |
 | `--groups`              |       | List available group names                                    |
 | `--web`                 |       | Start web UI server                                           |
-| `--port PORT`           |       | Web UI port (default: 8420)                                   |
+| `--port PORT`           |       | Web UI port (default: 8420; requires `--web`)                 |
 | `--external [TYPE]`     |       | Show external recipes (make/just)                             |
 | `--no-external`         |       | Hide external recipes from listing                            |
 | `--completions [SHELL]` |       | Print shell completion script                                 |
@@ -164,23 +164,37 @@ seconds, and killing them outright would strand the work they were cleaning up. 
 command ignores Ctrl-C, stop it directly (`pkill`, `docker stop`) or give it a
 `@timeout`, which does use `SIGKILL` once the deadline passes.
 
+## Subcommands
+
+Jake also provides two built-in management commands:
+
+```bash
+# Scaffold a starter Jakefile in the current directory
+jake init
+jake init -t rust -p Jakefile
+
+# Self-update Jake from GitHub Releases (verifies SHA-256 checksums)
+jake upgrade
+jake upgrade --check
+```
+
 ## Exit Codes
 
-| Code | Meaning            |
-| ---- | ------------------ |
-| 0    | Success            |
-| 1    | Recipe failed      |
-| 2    | Recipe not found   |
-| 3    | Jakefile not found |
-| 4    | Parse error        |
+| Code          | Meaning                                                        |
+| ------------- | -------------------------------------------------------------- |
+| `0`           | Success                                                        |
+| `1`           | Error (CLI/parse error, missing Jakefile/recipe, failed task)  |
+| `128 + sig`   | Interrupted by signal (`SIGINT`, `SIGTERM`, `SIGHUP` on POSIX) |
 
 ## Environment Variables
 
-| Variable       | Description                |
-| -------------- | -------------------------- |
-| `JAKEFILE`     | Default Jakefile path      |
-| `JAKE_DRY_RUN` | Enable dry-run mode        |
-| `JAKE_VERBOSE` | Enable verbose output      |
-| `JAKE_YES`     | Auto-confirm prompts       |
-| `JAKE_JOBS`    | Default parallel job count |
-| `NO_COLOR`     | Disable colored output     |
+| Variable          | Description                                               |
+| ----------------- | --------------------------------------------------------- |
+| `JAKEFILE`        | Default Jakefile path                                     |
+| `JAKE_DRY_RUN`    | Enable dry-run mode                                       |
+| `JAKE_VERBOSE`    | Enable verbose output                                     |
+| `JAKE_SILENT`     | Suppress jake's own status chrome (same as `--silent`)    |
+| `JAKE_YES`        | Auto-confirm prompts                                      |
+| `JAKE_JOBS`       | Default parallel job count                                |
+| `JAKE_NO_BROWSER` | Skip auto-opening a browser when starting `jake --web`    |
+| `NO_COLOR`        | Disable colored output                                    |

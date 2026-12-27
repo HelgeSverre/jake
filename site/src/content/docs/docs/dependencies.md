@@ -64,7 +64,7 @@ file dist/bundle.js: src/index.ts src/utils.ts
     esbuild src/index.ts --bundle --outfile=dist/bundle.js
 ```
 
-The recipe only runs if the output file is missing or any dependency file is newer than the output.
+The recipe only runs if the output file is missing or any dependency file's content hash has changed since the last successful build.
 
 ## Glob Patterns
 

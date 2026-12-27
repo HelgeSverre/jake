@@ -286,27 +286,27 @@ port = "3000"
 # === Development ===
 
 @default
+@desc "Start development server with hot reload"
 task dev:
-    @desc "Start development server with hot reload"
     @needs node npm
     @pre echo "Starting development server on port {{port}}..."
     npm run dev
 
+@desc "Build and watch for changes"
 task dev-watch:
-    @desc "Build and watch for changes"
     @watch src/**/*.ts src/**/*.tsx src/**/*.css
     npm run build
 
 # === Build Pipeline ===
 
 @group build
+@desc "Production build"
 task build: [clean, build-ts, build-css, build-assets]
-    @desc "Production build"
     echo "Build complete! Output in {{dist_dir}}/"
 
 @group build
+@desc "Compile TypeScript"
 file dist/app.js: src/**/*.ts src/**/*.tsx
-    @desc "Compile TypeScript"
     @needs npx
     @pre echo "Compiling TypeScript..."
     mkdir -p dist
@@ -319,8 +319,8 @@ file dist/app.js: src/**/*.ts src/**/*.tsx
     @post echo "TypeScript compiled: dist/app.js"
 
 @group build
+@desc "Build Tailwind CSS"
 file dist/app.css: src/**/*.css tailwind.config.js
-    @desc "Build Tailwind CSS"
     @needs npx
     @pre echo "Processing CSS..."
     mkdir -p dist
@@ -334,8 +334,8 @@ task build-ts: [dist/app.js]
 task build-css: [dist/app.css]
     @echo "CSS build complete"
 
+@desc "Copy static assets"
 task build-assets:
-    @desc "Copy static assets"
     mkdir -p dist/assets
     @if exists(public)
         cp -r public/* dist/
@@ -346,9 +346,9 @@ task build-assets:
 
 # === Cache Busting ===
 
+@desc "Production build with cache busting"
 task build-production: [build]
-    @desc "Production build with cache busting"
-    @export NODE_ENV=production
+    NODE_ENV=production echo "Preparing production assets..."
     @cd dist
         # Add hash to filenames
         for f in *.js *.css; do \
@@ -360,58 +360,58 @@ task build-production: [build]
 # === Development Utilities ===
 
 @group dev
+@desc "Run ESLint"
 task lint:
-    @desc "Run ESLint"
     @needs npx
     npx eslint src/ --ext .ts,.tsx
 
 @group dev
+@desc "Format code with Prettier"
 task format:
-    @desc "Format code with Prettier"
     @needs npx
     npx prettier --write "src/**/*.{ts,tsx,css,json}"
 
 @group dev
+@desc "Type-check without emitting"
 task typecheck:
-    @desc "Type-check without emitting"
     @needs npx
     npx tsc --noEmit
 
+@desc "Run all code quality checks"
 task check: [lint, typecheck]
-    @desc "Run all code quality checks"
     echo "All checks passed!"
 
 # === Cleanup ===
 
+@desc "Remove build artifacts"
 task clean:
-    @desc "Remove build artifacts"
     rm -rf dist/
     rm -rf .cache/
     rm -rf node_modules/.cache/
     echo "Cleaned build artifacts"
 
+@desc "Remove everything including dependencies"
 task clean-all: [clean]
-    @desc "Remove everything including dependencies"
     rm -rf node_modules/
     echo "Removed node_modules/"
 
 # === Testing ===
 
 @group test
+@desc "Run all tests"
 task test:
-    @desc "Run all tests"
     @needs npm
     npm test
 
 @group test
+@desc "Run tests in watch mode"
 task test-watch:
-    @desc "Run tests in watch mode"
     @needs npm
     npm test -- --watch
 
 @group test
+@desc "Run tests with coverage report"
 task test-coverage:
-    @desc "Run tests with coverage report"
     @needs npm
     npm test -- --coverage
     @post echo "Coverage report: coverage/lcov-report/index.html"
@@ -482,14 +482,14 @@ task check: [lint, test]
 # === Documentation ===
 
 @group docs
+@desc "Generate documentation"
 task docs:
-    @desc "Generate documentation"
     @needs cargo
     cargo doc --no-deps --open
 
 @group docs
+@desc "Build docs for publishing"
 task docs-build:
-    @desc "Build docs for publishing"
     @needs cargo
     cargo doc --no-deps
     echo "Documentation built: target/doc/"
@@ -497,8 +497,8 @@ task docs-build:
 # === Release Pipeline ===
 
 @group release
+@desc "Build release binaries for all platforms"
 task release-build:
-    @desc "Build release binaries for all platforms"
     @needs cargo
     @pre echo "Building for all platforms..."
     mkdir -p dist
@@ -514,15 +514,15 @@ task release-build:
     @post echo "All platforms built!"
 
 @group release
+@desc "Generate SHA256 checksums"
 task checksums: [release-build]
-    @desc "Generate SHA256 checksums"
     @cd dist
         shasum -a 256 {{name}}-* > checksums.txt
     echo "Checksums: dist/checksums.txt"
 
 @group release
+@desc "Create release archive"
 task release-package: [checksums]
-    @desc "Create release archive"
     @require VERSION
     @confirm Create release package for v$VERSION?
     mkdir -p releases/v$VERSION
@@ -534,8 +534,8 @@ task release-package: [checksums]
 # === Changelog Management ===
 
 @group release
+@desc "Verify CHANGELOG has unreleased changes"
 task changelog-check:
-    @desc "Verify CHANGELOG has unreleased changes"
     @if exists(CHANGELOG.md)
         grep -q "## \[Unreleased\]" CHANGELOG.md && \
         grep -A 100 "## \[Unreleased\]" CHANGELOG.md | grep -q "^### " || \
@@ -547,8 +547,8 @@ task changelog-check:
     @end
 
 @group release
+@desc "Convert Unreleased to version entry"
 task changelog-release:
-    @desc "Convert Unreleased to version entry"
     @require VERSION
     @needs sed
     @pre echo "Updating CHANGELOG.md for v$VERSION..."
@@ -560,8 +560,8 @@ task changelog-release:
 # === Version Management ===
 
 @group release
+@desc "Bump version in project files"
 task version-bump:
-    @desc "Bump version in project files"
     @require VERSION
     @confirm Bump version to $VERSION?
     # Update Cargo.toml
@@ -574,8 +574,8 @@ task version-bump:
     echo "Version bumped to $VERSION"
 
 @group release
+@desc "Full release workflow"
 task release: [check, changelog-check]
-    @desc "Full release workflow"
     @require VERSION
     @confirm Release v$VERSION to GitHub?
 
@@ -604,8 +604,8 @@ task release: [check, changelog-check]
 
 # === CI Helpers ===
 
+@desc "Run CI checks locally"
 task ci: [lint, test, docs-build]
-    @desc "Run CI checks locally"
     echo "CI simulation passed!"
 
 # === Cleanup ===
@@ -643,29 +643,29 @@ Automate commits, branches, and pre-commit checks.
 # === Pre-commit Checks ===
 
 @default
+@desc "Run before every commit"
 task pre-commit: [lint, format-check, test-quick]
-    @desc "Run before every commit"
     echo "Pre-commit checks passed!"
 
+@desc "Run all linters"
 task lint:
-    @desc "Run all linters"
     @needs npm
     npm run lint
 
+@desc "Check code formatting"
 task format-check:
-    @desc "Check code formatting"
     @needs npm
     npx prettier --check "src/**/*.{ts,tsx,js,json,css}"
 
+@desc "Run fast unit tests only"
 task test-quick:
-    @desc "Run fast unit tests only"
     @needs npm
     npm test -- --testPathPattern="unit" --bail
 
 # === Branch Workflows ===
 
+@desc "Verify clean working directory"
 task branch-check:
-    @desc "Verify clean working directory"
     @if neq($(git status --porcelain), "")
         echo "Error: Working directory is not clean"
         git status --short
@@ -673,30 +673,30 @@ task branch-check:
     @end
     echo "Working directory is clean"
 
+@desc "Sync with upstream main"
 task branch-sync:
-    @desc "Sync with upstream main"
     @pre echo "Syncing with upstream..."
     git fetch origin
     git rebase origin/main
     @post echo "Branch synced with main"
 
+@desc "Delete merged local branches"
 task branch-cleanup:
-    @desc "Delete merged local branches"
     @confirm Delete merged branches?
     git branch --merged main | grep -v "main" | xargs -r git branch -d
     echo "Cleaned up merged branches"
 
 # === Feature Branch Workflow ===
 
+@desc "Start a new feature branch"
 task feature-start name:
-    @desc "Start a new feature branch"
     git checkout main
     git pull origin main
     git checkout -b "feature/{{name}}"
     echo "Created feature/{{name}}"
 
+@desc "Finish current feature branch"
 task feature-finish:
-    @desc "Finish current feature branch"
     @pre echo "Running final checks..."
     jake pre-commit
     @confirm Merge feature branch?
@@ -712,46 +712,46 @@ task feature-finish:
 
 # === Commit Helpers ===
 
+@desc "Create a fix commit"
 task commit-fix:
-    @desc "Create a fix commit"
     @confirm Stage all changes and commit as fix?
     git add -A
     git commit -m "fix: {{$1}}"
 
+@desc "Create a feature commit"
 task commit-feat:
-    @desc "Create a feature commit"
     @confirm Stage all changes and commit as feature?
     git add -A
     git commit -m "feat: {{$1}}"
 
+@desc "Create a docs commit"
 task commit-docs:
-    @desc "Create a docs commit"
     git add -A
     git commit -m "docs: {{$1}}"
 
+@desc "Create a chore commit"
 task commit-chore:
-    @desc "Create a chore commit"
     git add -A
     git commit -m "chore: {{$1}}"
 
 # === Tagging ===
 
+@desc "Create version tag"
 task tag-version:
-    @desc "Create version tag"
     @require VERSION
     @confirm Create tag v$VERSION?
     git tag -a "v$VERSION" -m "Release v$VERSION"
     echo "Created tag v$VERSION"
 
+@desc "Push all tags to origin"
 task tag-push:
-    @desc "Push all tags to origin"
     git push origin --tags
     echo "Tags pushed"
 
 # === Git Hooks Setup ===
 
+@desc "Install git hooks"
 task hooks-install:
-    @desc "Install git hooks"
     mkdir -p .git/hooks
 
     # Pre-commit hook
@@ -761,17 +761,17 @@ task hooks-install:
 
     echo "Git hooks installed!"
 
+@desc "Remove git hooks"
 task hooks-uninstall:
-    @desc "Remove git hooks"
     rm -f .git/hooks/pre-commit
     rm -f .git/hooks/commit-msg
     echo "Git hooks removed"
 
 # === Utility ===
 
+@desc "Show detailed git status"
+@quiet
 task status:
-    @desc "Show detailed git status"
-    @quiet
     echo "=== Branch ==="
     git branch --show-current
     echo ""
@@ -781,8 +781,8 @@ task status:
     echo "=== Recent Commits ==="
     git log --oneline -5
 
+@desc "Pretty git log"
 task log:
-    @desc "Pretty git log"
     git log --graph --pretty=format:'%Cred%h%Creset -%C(yellow)%d%Creset %s %Cgreen(%cr) %C(bold blue)<%an>%Creset' --abbrev-commit -20
 ```
 
@@ -818,8 +818,8 @@ tag = "latest"
 
 @default
 @group docker
+@desc "Build Docker image"
 task build:
-    @desc "Build Docker image"
     @needs docker
     @pre echo "Building {{app_name}}:{{tag}}..."
     docker build -t {{app_name}}:{{tag}} .
@@ -827,14 +827,14 @@ task build:
     @post echo "Built: {{registry}}/{{app_name}}:{{tag}}"
 
 @group docker
+@desc "Build without cache"
 task build-no-cache:
-    @desc "Build without cache"
     @needs docker
     docker build --no-cache -t {{app_name}}:{{tag}} .
 
 @group docker
+@desc "Build for multiple architectures"
 task build-multi-platform:
-    @desc "Build for multiple architectures"
     @needs docker
     docker buildx build \
         --platform linux/amd64,linux/arm64 \
@@ -846,85 +846,85 @@ task build-multi-platform:
 # === Registry Operations ===
 
 @group registry
+@desc "Login to Docker registry"
 task login:
-    @desc "Login to Docker registry"
     @require DOCKER_USERNAME DOCKER_PASSWORD
     echo $DOCKER_PASSWORD | docker login {{registry}} -u $DOCKER_USERNAME --password-stdin
     echo "Logged in to {{registry}}"
 
 @group registry
+@desc "Push image to registry"
 task push: [build]
-    @desc "Push image to registry"
     @needs docker
     @confirm Push {{app_name}}:{{tag}} to {{registry}}?
     docker push {{registry}}/{{app_name}}:{{tag}}
     @post echo "Pushed: {{registry}}/{{app_name}}:{{tag}}"
 
 @group registry
+@desc "Pull latest image"
 task pull:
-    @desc "Pull latest image"
     @needs docker
     docker pull {{registry}}/{{app_name}}:{{tag}}
 
 # === Local Development ===
 
 @group dev
+@desc "Start services with docker-compose"
 task up:
-    @desc "Start services with docker-compose"
     @needs docker-compose
     docker-compose up -d
     @post echo "Services started"
 
 @group dev
+@desc "Stop services"
 task down:
-    @desc "Stop services"
     @needs docker-compose
     docker-compose down
     @post echo "Services stopped"
 
 @group dev
+@desc "Restart all services"
 task restart: [down, up]
-    @desc "Restart all services"
     echo "Services restarted"
 
 @group dev
+@desc "Follow container logs"
 task logs:
-    @desc "Follow container logs"
     @needs docker-compose
     docker-compose logs -f
 
 @group dev
+@desc "Open shell in app container"
 task shell:
-    @desc "Open shell in app container"
     @needs docker
     docker-compose exec app /bin/sh
 
 @group dev
+@desc "List running containers"
 task ps:
-    @desc "List running containers"
     docker-compose ps
 
 # === Database Containers ===
 
 @group db
+@desc "Start database container only"
 task db-start:
-    @desc "Start database container only"
     docker-compose up -d db
     @post echo "Database started"
 
 @group db
+@desc "Stop database container"
 task db-stop:
-    @desc "Stop database container"
     docker-compose stop db
 
 @group db
+@desc "Open database CLI"
 task db-shell:
-    @desc "Open database CLI"
     docker-compose exec db psql -U postgres
 
 @group db
+@desc "Reset database (DESTRUCTIVE)"
 task db-reset:
-    @desc "Reset database (DESTRUCTIVE)"
     @confirm This will DELETE all data. Continue?
     docker-compose stop db
     docker-compose rm -f db
@@ -935,27 +935,27 @@ task db-reset:
 # === Cleanup ===
 
 @group cleanup
+@desc "Remove stopped containers"
 task clean-containers:
-    @desc "Remove stopped containers"
     docker container prune -f
     echo "Removed stopped containers"
 
 @group cleanup
+@desc "Remove dangling images"
 task clean-images:
-    @desc "Remove dangling images"
     docker image prune -f
     echo "Removed dangling images"
 
 @group cleanup
+@desc "Remove unused volumes"
 task clean-volumes:
-    @desc "Remove unused volumes"
     @confirm Remove unused volumes?
     docker volume prune -f
     echo "Removed unused volumes"
 
 @group cleanup
+@desc "Full Docker cleanup"
 task clean-all: [clean-containers, clean-images]
-    @desc "Full Docker cleanup"
     @confirm This will remove all unused Docker resources. Continue?
     docker system prune -af
     echo "Full cleanup complete"
@@ -963,16 +963,16 @@ task clean-all: [clean-containers, clean-images]
 # === Production ===
 
 @group prod
+@desc "Build and deploy to production"
 task deploy: [build, push]
-    @desc "Build and deploy to production"
     @confirm Deploy to production?
     @require DEPLOY_HOST
     ssh $DEPLOY_HOST "docker pull {{registry}}/{{app_name}}:{{tag}} && docker-compose up -d"
     @post echo "Deployed to production!"
 
 @group prod
+@desc "Rollback to previous version"
 task rollback:
-    @desc "Rollback to previous version"
     @require DEPLOY_HOST PREVIOUS_TAG
     @confirm Rollback to $PREVIOUS_TAG?
     ssh $DEPLOY_HOST "docker pull {{registry}}/{{app_name}}:$PREVIOUS_TAG && docker-compose up -d"
@@ -980,9 +980,9 @@ task rollback:
 
 # === Utility ===
 
+@desc "Show current image version"
+@quiet
 task version:
-    @desc "Show current image version"
-    @quiet
     docker images {{app_name}} --format "{{.Repository}}:{{.Tag}} - {{.Size}} ({{.CreatedSince}})"
 ```
 
@@ -1014,12 +1014,12 @@ Jake works seamlessly with GitHub Actions and other CI systems.
 # === Local CI Simulation ===
 
 @default
+@desc "Run full CI pipeline locally"
 task ci: [install, lint, typecheck, test, build]
-    @desc "Run full CI pipeline locally"
     echo "CI pipeline passed!"
 
+@desc "Install dependencies"
 task install:
-    @desc "Install dependencies"
     @needs npm
     @if env(CI)
         npm ci
@@ -1027,18 +1027,18 @@ task install:
         npm install
     @end
 
+@desc "Run linters"
 task lint:
-    @desc "Run linters"
     @needs npm
     npm run lint
 
+@desc "Type checking"
 task typecheck:
-    @desc "Type checking"
     @needs npm
     npm run typecheck
 
+@desc "Run tests"
 task test:
-    @desc "Run tests"
     @needs npm
     @if env(CI)
         npm test -- --coverage --ci
@@ -1046,15 +1046,15 @@ task test:
         npm test
     @end
 
+@desc "Production build"
 task build:
-    @desc "Production build"
     @needs npm
     npm run build
 
 # === Environment-Based Deployment ===
 
+@desc "Deploy to appropriate environment"
 task deploy:
-    @desc "Deploy to appropriate environment"
     @if env(GITHUB_REF_NAME)
         @if eq($GITHUB_REF_NAME, main)
             echo "Deploying to production..."
@@ -1070,31 +1070,31 @@ task deploy:
         echo "Not in CI - use deploy-staging or deploy-production directly"
     @end
 
+@desc "Deploy to staging"
 task deploy-staging:
-    @desc "Deploy to staging"
     @require STAGING_URL
     @needs npx
     npx vercel deploy --prebuilt --token=$VERCEL_TOKEN
     echo "Deployed to staging: $STAGING_URL"
 
+@desc "Deploy to production"
 task deploy-production:
-    @desc "Deploy to production"
     @require PRODUCTION_URL
     @confirm Deploy to production?
     @needs npx
     npx vercel deploy --prebuilt --prod --token=$VERCEL_TOKEN
     @post echo "Deployed to production: $PRODUCTION_URL"
 
+@desc "Deploy preview environment"
 task deploy-preview:
-    @desc "Deploy preview environment"
     @needs npx
     npx vercel deploy --prebuilt --token=$VERCEL_TOKEN
     echo "Preview deployed"
 
 # === GitHub Actions Helpers ===
 
+@desc "Write summary for GitHub Actions"
 task gha-summary:
-    @desc "Write summary for GitHub Actions"
     @if env(GITHUB_STEP_SUMMARY)
         echo "## Build Summary" >> $GITHUB_STEP_SUMMARY
         echo "- Commit: $GITHUB_SHA" >> $GITHUB_STEP_SUMMARY
@@ -1102,15 +1102,15 @@ task gha-summary:
         echo "- Runner: $RUNNER_OS" >> $GITHUB_STEP_SUMMARY
     @end
 
+@desc "Generate cache key for GitHub Actions"
+@quiet
 task gha-cache-key:
-    @desc "Generate cache key for GitHub Actions"
-    @quiet
     echo "npm-$RUNNER_OS-$(shasum package-lock.json | cut -c1-8)"
 
 # === Rollback ===
 
+@desc "Rollback production deployment"
 task rollback:
-    @desc "Rollback production deployment"
     @require PREVIOUS_DEPLOY_ID
     @confirm Rollback production to $PREVIOUS_DEPLOY_ID?
     npx vercel rollback $PREVIOUS_DEPLOY_ID --token=$VERCEL_TOKEN
@@ -1118,30 +1118,30 @@ task rollback:
 
 # === Health Checks ===
 
+@desc "Check deployment health"
 task health-check:
-    @desc "Check deployment health"
     @require HEALTH_URL
     @pre echo "Checking health at $HEALTH_URL..."
     curl -sf "$HEALTH_URL/health" || (echo "Health check failed!" && exit 1)
     @post echo "Health check passed!"
 
+@desc "Run smoke tests against deployment"
 task smoke-test:
-    @desc "Run smoke tests against deployment"
     @require TEST_URL
     npm run test:e2e -- --url=$TEST_URL
 
 # === Notifications ===
 
+@desc "Send success notification"
 task notify-success:
-    @desc "Send success notification"
     @if env(SLACK_WEBHOOK)
         curl -X POST -H 'Content-type: application/json' \
             --data '{"text":"Deployment succeeded: '$GITHUB_REF_NAME'"}' \
             $SLACK_WEBHOOK
     @end
 
+@desc "Send failure notification"
 task notify-failure:
-    @desc "Send failure notification"
     @if env(SLACK_WEBHOOK)
         curl -X POST -H 'Content-type: application/json' \
             --data '{"text":"Deployment FAILED: '$GITHUB_REF_NAME'"}' \
@@ -1207,47 +1207,47 @@ Migrations, seeding, backups, and API testing.
 # === Migrations ===
 
 @group db
+@desc "Run pending migrations"
 task migrate:
-    @desc "Run pending migrations"
     @needs npx
     @pre echo "Running migrations..."
     npx prisma migrate deploy
     @post echo "Migrations complete"
 
 @group db
+@desc "Create a new migration"
 task migrate-create name:
-    @desc "Create a new migration"
     @needs npx
     npx prisma migrate dev --name {{name}}
     echo "Created migration: {{name}}"
 
 @group db
+@desc "Reset database and run all migrations"
 task migrate-reset:
-    @desc "Reset database and run all migrations"
     @confirm This will DELETE all data. Continue?
     @needs npx
     npx prisma migrate reset --force
     @post echo "Database reset complete"
 
 @group db
+@desc "Show migration status"
 task migrate-status:
-    @desc "Show migration status"
     @needs npx
     npx prisma migrate status
 
 # === Seeding ===
 
 @group db
+@desc "Seed database with sample data"
 task seed:
-    @desc "Seed database with sample data"
     @needs npx
     @pre echo "Seeding database..."
     npx prisma db seed
     @post echo "Database seeded"
 
 @group db
+@desc "Seed production essentials only"
 task seed-prod:
-    @desc "Seed production essentials only"
     @confirm Seed production database?
     @needs npx
     NODE_ENV=production npx prisma db seed -- --production
@@ -1256,8 +1256,8 @@ task seed-prod:
 # === Backups ===
 
 @group backup
+@desc "Create database backup"
 task backup:
-    @desc "Create database backup"
     @needs pg_dump
     backup_file="backups/db-$(date +%Y%m%d-%H%M%S).sql"
     mkdir -p backups
@@ -1266,22 +1266,22 @@ task backup:
     @post echo "Backup created: ${backup_file}.gz"
 
 @group backup
+@desc "List available backups"
+@quiet
 task backup-list:
-    @desc "List available backups"
-    @quiet
     ls -lah backups/*.sql.gz 2>/dev/null || echo "No backups found"
 
 @group backup
+@desc "Restore from backup file"
 task restore file:
-    @desc "Restore from backup file"
     @confirm Restore from {{file}}? This will overwrite current data.
     @needs psql gunzip
     gunzip -c {{file}} | psql $DATABASE_URL
     @post echo "Database restored from {{file}}"
 
 @group backup
+@desc "Backup to S3"
 task backup-s3:
-    @desc "Backup to S3"
     @require AWS_BUCKET
     @needs aws pg_dump
     backup_file="db-$(date +%Y%m%d-%H%M%S).sql.gz"
@@ -1291,51 +1291,51 @@ task backup-s3:
 # === Schema ===
 
 @group schema
+@desc "Push schema changes (dev only)"
 task schema-push:
-    @desc "Push schema changes (dev only)"
     @needs npx
     npx prisma db push
     echo "Schema pushed"
 
 @group schema
+@desc "Pull schema from database"
 task schema-pull:
-    @desc "Pull schema from database"
     @needs npx
     npx prisma db pull
     echo "Schema pulled"
 
 @group schema
+@desc "Generate Prisma client"
 task schema-generate:
-    @desc "Generate Prisma client"
     @needs npx
     npx prisma generate
     echo "Client generated"
 
 @group schema
+@desc "Open Prisma Studio"
 task schema-studio:
-    @desc "Open Prisma Studio"
     @needs npx
     npx prisma studio
 
 # === API Testing ===
 
 @group api
+@desc "Run API tests"
 task api-test:
-    @desc "Run API tests"
     @needs npm
     npm run test:api
 
 @group api
+@desc "Check API health"
 task api-health:
-    @desc "Check API health"
     @require API_URL
     @pre echo "Checking $API_URL..."
     curl -sf "$API_URL/health" | jq .
     @post echo "API is healthy"
 
 @group api
+@desc "Generate API documentation"
 task api-docs:
-    @desc "Generate API documentation"
     @needs npx
     npx swagger-jsdoc -d swaggerDef.js -o docs/api.json src/**/*.ts
     echo "API docs generated: docs/api.json"
@@ -1343,14 +1343,14 @@ task api-docs:
 # === Performance ===
 
 @group perf
+@desc "Analyze slow queries"
 task analyze-queries:
-    @desc "Analyze slow queries"
     @needs psql
     psql $DATABASE_URL -c "SELECT query, calls, mean_time, total_time FROM pg_stat_statements ORDER BY mean_time DESC LIMIT 10;"
 
 @group perf
+@desc "Run VACUUM ANALYZE"
 task vacuum:
-    @desc "Run VACUUM ANALYZE"
     @needs psql
     @pre echo "Running VACUUM ANALYZE..."
     psql $DATABASE_URL -c "VACUUM ANALYZE;"
@@ -1358,12 +1358,12 @@ task vacuum:
 
 # === Setup ===
 
+@desc "Full database setup"
 task setup: [schema-generate, migrate, seed]
-    @desc "Full database setup"
     echo "Database setup complete!"
 
+@desc "Reset and reseed database"
 task reset: [migrate-reset, seed]
-    @desc "Reset and reseed database"
     echo "Database reset complete!"
 ```
 
@@ -1424,19 +1424,19 @@ monorepo/
 # === Full Builds ===
 
 @default
+@desc "Build all packages"
 task all: [web.build, api.build, mobile.build]
-    @desc "Build all packages"
     echo "All packages built!"
 
+@desc "Build all packages in parallel"
 task all-parallel:
-    @desc "Build all packages in parallel"
     jake -j4 web.build api.build mobile.build
     echo "Parallel build complete!"
 
 # === Development ===
 
+@desc "Start all dev servers"
 task dev:
-    @desc "Start all dev servers"
     @pre echo "Starting development environment..."
     # Run in parallel using background processes
     jake web.dev &
@@ -1444,20 +1444,20 @@ task dev:
     wait
     echo "All dev servers running"
 
+@desc "Start web dev server only"
 task dev-web: [web.dev]
-    @desc "Start web dev server only"
 
+@desc "Start API dev server only"
 task dev-api: [api.dev]
-    @desc "Start API dev server only"
 
 # === Testing ===
 
+@desc "Run all tests"
 task test: [web.test, api.test, mobile.test]
-    @desc "Run all tests"
     echo "All tests passed!"
 
+@desc "Test only affected packages"
 task test-affected:
-    @desc "Test only affected packages"
     @pre echo "Determining affected packages..."
     # Check which packages have changes
     @if exists(packages/web)
@@ -1470,41 +1470,41 @@ task test-affected:
 
 # === Linting & Formatting ===
 
+@desc "Lint all packages"
 task lint: [web.lint, api.lint, mobile.lint]
-    @desc "Lint all packages"
     echo "All packages linted!"
 
+@desc "Format all packages"
 task format: [web.format, api.format, mobile.format]
-    @desc "Format all packages"
     echo "All packages formatted!"
 
 # === Deployment ===
 
+@desc "Deploy all to staging"
 task deploy-staging: [web.deploy-staging, api.deploy-staging]
-    @desc "Deploy all to staging"
     echo "Deployed to staging!"
 
+@desc "Deploy all to production"
 task deploy-production: [web.deploy-production, api.deploy-production]
-    @desc "Deploy all to production"
     @confirm Deploy ALL packages to production?
     echo "Deployed to production!"
 
 # === Infrastructure ===
 
+@desc "Plan infrastructure changes"
 task infra-plan: [infra.plan]
-    @desc "Plan infrastructure changes"
 
+@desc "Apply infrastructure changes"
 task infra-apply: [infra.apply]
-    @desc "Apply infrastructure changes"
 
 # === Utilities ===
 
+@desc "Clean all packages"
 task clean: [web.clean, api.clean, mobile.clean]
-    @desc "Clean all packages"
     echo "All packages cleaned!"
 
+@desc "Install all dependencies"
 task install:
-    @desc "Install all dependencies"
     @needs npm
     npm install
     @each packages/web packages/api packages/mobile packages/shared
@@ -1512,8 +1512,8 @@ task install:
             npm install
     echo "All dependencies installed!"
 
+@desc "Update dependencies in all packages"
 task deps-update:
-    @desc "Update dependencies in all packages"
     @needs npx
     npx ncu -u
     @each packages/web packages/api packages/mobile packages/shared
@@ -1523,12 +1523,12 @@ task deps-update:
 
 # === CI/CD ===
 
+@desc "Full CI pipeline"
 task ci: [install, lint, test, all]
-    @desc "Full CI pipeline"
     echo "CI passed!"
 
+@desc "CI for affected packages only"
 task ci-affected:
-    @desc "CI for affected packages only"
     jake install
     jake test-affected
     echo "Affected CI passed!"
@@ -1541,29 +1541,29 @@ task ci-affected:
 
 root = "packages/web"
 
+@desc "Build web app"
 task build:
-    @desc "Build web app"
     @cd {{root}}
         npm run build
     echo "Web app built"
 
+@desc "Start web dev server"
 task dev:
-    @desc "Start web dev server"
     @cd {{root}}
         npm run dev
 
+@desc "Run web tests"
 task test:
-    @desc "Run web tests"
     @cd {{root}}
         npm test
 
+@desc "Lint web code"
 task lint:
-    @desc "Lint web code"
     @cd {{root}}
         npm run lint
 
+@desc "Format web code"
 task format:
-    @desc "Format web code"
     @cd {{root}}
         npm run format
 
@@ -1591,29 +1591,29 @@ task deploy-production:
 
 root = "packages/api"
 
+@desc "Build API"
 task build:
-    @desc "Build API"
     @cd {{root}}
         npm run build
     echo "API built"
 
+@desc "Start API dev server"
 task dev:
-    @desc "Start API dev server"
     @cd {{root}}
         npm run dev
 
+@desc "Run API tests"
 task test:
-    @desc "Run API tests"
     @cd {{root}}
         npm test
 
+@desc "Lint API code"
 task lint:
-    @desc "Lint API code"
     @cd {{root}}
         npm run lint
 
+@desc "Format API code"
 task format:
-    @desc "Format API code"
     @cd {{root}}
         npm run format
 
@@ -1621,8 +1621,8 @@ task clean:
     rm -rf {{root}}/dist
     echo "API cleaned"
 
+@desc "Run API migrations"
 task migrate:
-    @desc "Run API migrations"
     @cd {{root}}
         npm run migrate
 
@@ -1679,8 +1679,8 @@ task install:
 Use `command()` to check if tools are installed before using them:
 
 ```jake
+@desc "Build container image"
 task containerize:
-    @desc "Build container image"
     @if command(docker)
         docker build -t myapp .
     @elif command(podman)
@@ -1690,8 +1690,8 @@ task containerize:
         exit 1
     @end
 
+@desc "Deploy to Kubernetes"
 task deploy:
-    @desc "Deploy to Kubernetes"
     @if command(kubectl)
         kubectl apply -f k8s/
     @else
@@ -1699,8 +1699,8 @@ task deploy:
         exit 1
     @end
 
+@desc "Format code with available formatter"
 task format:
-    @desc "Format code with available formatter"
     @if command(prettier)
         prettier --write "src/**/*.{js,ts,json}"
     @elif command(deno)
@@ -1713,14 +1713,14 @@ task format:
 Skip expensive operations when inputs haven't changed:
 
 ```jake
+@desc "Type-check with caching"
 task typecheck:
-    @desc "Type-check with caching"
     @cache src/**/*.ts tsconfig.json
     npx tsc --noEmit
     echo "Type-check complete (or skipped - no changes)"
 
+@desc "Lint with caching"
 task lint:
-    @desc "Lint with caching"
     @cache src/**/*.ts .eslintrc.js
     npx eslint src/
 ```
@@ -1766,8 +1766,8 @@ task deploy: [build, test]
     @post echo "Running health check..."
     @post ./scripts/health-check.sh || jake rollback
 
+@desc "Emergency rollback"
 task rollback:
-    @desc "Emergency rollback"
     ./scripts/rollback.sh
 ```
 
@@ -2066,8 +2066,8 @@ project/
 # Deploy to production
 # Requires: AWS credentials configured, SSH key for bastion
 # Usage: VERSION=1.2.3 jake deploy
+@desc "Deploy application to production cluster"
 task deploy:
-    @desc "Deploy application to production cluster"
     @require VERSION AWS_ACCESS_KEY_ID
     @confirm Deploy v$VERSION to production?
     # ... deployment logic

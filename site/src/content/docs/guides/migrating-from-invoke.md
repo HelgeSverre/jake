@@ -6,7 +6,7 @@ tableOfContents:
   maxHeadingLevel: 2
 ---
 
-Invoke (pyinvoke.org) is a Python library for managing shell tasks. Jake provides similar functionality without requiring Python.
+Invoke (pyinvoke.org) is a Python library for running shell tasks. Jake gives you the same workflow as a single native binary — no Python environment or virtualenv required.
 
 ## Syntax Comparison
 
@@ -123,29 +123,25 @@ def test(c, verbose=False, coverage=False):
 
 ```jake
 task test verbose="" coverage="":
-    @if eq({{verbose}}, "true")
-        @if eq({{coverage}}, "true")
-            pytest -v --cov
-        @else
-            pytest -v
-        @end
+    @if eq({{verbose}}, "true") && eq({{coverage}}, "true")
+        pytest -v --cov
+    @elif eq({{verbose}}, "true")
+        pytest -v
+    @elif eq({{coverage}}, "true")
+        pytest --cov
     @else
-        @if eq({{coverage}}, "true")
-            pytest --cov
-        @else
-            pytest
-        @end
+        pytest
     @end
 ```
 
-Or simpler with positional args:
+Or forward flags directly with `{{$@}}` and `--` (use `--` so Jake doesn't interpret `-v` as its own `--verbose` flag):
 
 ```jake
 task test:
     pytest {{$@}}
 ```
 
-Usage: `jake test -v --cov`
+Usage: `jake test -- -v --cov`
 
 ## Namespaces (Collections)
 
@@ -243,20 +239,15 @@ def deploy(c):
 
 ### Jake
 
-```jake
-task deploy:
-    @ignore
-    ./deploy.sh || ./rollback.sh
-```
-
-Or with hooks:
+Use a recipe-scoped `@on_error` hook so rollback only runs when `deploy` fails:
 
 ```jake
-@on_error ./rollback.sh
-
 task deploy:
+    @on_error ./rollback.sh
     ./deploy.sh
 ```
+
+Or target a specific recipe from the top level with `@on_error deploy: ./rollback.sh`. To ignore a single failing command without aborting the recipe, prefix it with `@ignore` (e.g., `@ignore rm -rf tmp/`).
 
 ## Working Directory
 
@@ -412,7 +403,7 @@ task docker-push:
 | `invoke build`             | `jake build`           |
 | `invoke -l`                | `jake --list`          |
 | `invoke deploy --env=prod` | `jake deploy env=prod` |
-| `invoke docker.build`      | `jake docker-build`    |
+| `invoke docker.build`      | `jake docker.build` (with `@import ... as docker`) |
 | `invoke -e`                | Uses environment       |
 
 ## Key Differences

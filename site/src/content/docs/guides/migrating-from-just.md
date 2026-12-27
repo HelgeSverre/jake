@@ -10,30 +10,31 @@ If you're coming from Just, the transition to Jake is smooth. Most syntax is sim
 
 ## Syntax Comparison
 
-| Just              | Jake                              |
-| ----------------- | --------------------------------- |
-| `recipe:`         | `task recipe:` (or simple syntax) |
-| `{{var}}`         | `{{var}}` (same!)                 |
-| `set dotenv-load` | `@dotenv`                         |
-| `@recipe` (quiet) | `@quiet` decorator                |
-| `[group: 'x']`    | `@group x`                        |
-| `[confirm]`       | `@confirm "message"`              |
-| `[private]`       | `@hidden` or prefix with `_`      |
+| Just                  | Jake                                              |
+| --------------------- | ------------------------------------------------- |
+| `recipe:`             | `task recipe:` (or simple `recipe:` syntax)       |
+| `{{var}}`             | `{{var}}` (same!)                                 |
+| `recipe arg:`         | `task recipe arg:` (defaultless params required)  |
+| `set dotenv-load`     | `@dotenv`                                         |
+| `@recipe` (quiet)     | `@quiet` (hide echo) or `@silent` (hide status)   |
+| `[group('x')]`        | `@group x`                                        |
+| `[confirm]`           | `@confirm "message"`                              |
+| `[private]`           | `@hidden` or prefix with `_`                      |
 
 ## Key Differences
 
 ### Recipe Keyword
 
-Just uses bare recipe names. Jake prefers the `task` keyword for clarity, but also supports simple syntax:
+Just uses bare recipe names. Jake prefers the `task` keyword for clarity, but also supports simple syntax (including parameters):
 
 ```jake
 # Jake with task keyword (recommended)
-task build:
-    cargo build
+task build target="release":
+    cargo build --profile {{target}}
 
 # Jake with simple syntax (Just-like)
-build:
-    cargo build
+build target="release":
+    cargo build --profile {{target}}
 ```
 
 ### .env Loading
@@ -118,6 +119,7 @@ deploy: test
 @dotenv
 
 @default
+@silent
 task list:
     jake --list
 
@@ -139,7 +141,7 @@ Migrating from Just gives you new capabilities:
 
 ### 1. File-Based Dependencies
 
-Track source files and only rebuild when changed:
+Track source files with SHA-256 content hashes and only rebuild when inputs change:
 
 ```jake
 file dist/bundle.js: src/**/*.ts
@@ -198,10 +200,11 @@ task build:
 
 ### 7. Error Hooks
 
-Handle failures globally:
+Handle failures globally, for a specific recipe, or inside a recipe body:
 
 ```jake
 @on_error notify "Build failed!"
+@on_error deploy: ./rollback.sh
 
 task build:
     npm run build
@@ -209,22 +212,26 @@ task build:
 
 ## Migration Tips
 
-1. **Add `task` keyword** - For clarity (or keep simple syntax)
-2. **Convert attributes** - Replace `[...]` with `@...` directives
-3. **Move dotenv** - Change `set dotenv-load` to `@dotenv`
-4. **Use file recipes** - Replace always-run tasks with `file` when appropriate
-5. **Add parallelism** - Use `-j` for faster builds
+1. **Add `task` keyword** — Makes intent clear alongside `file` targets (or keep simple syntax)
+2. **Convert attributes** — Replace `[...]` with `@...` directives
+3. **Move dotenv** — Change `set dotenv-load` to `@dotenv`
+4. **Use file recipes** — Replace always-run tasks with `file` targets where incremental builds help
+5. **Add parallelism** — Run independent dependencies concurrently with `-j`
 
-## Keeping Compatibility
+## Gradual Migration
 
-If you want to gradually migrate, you can:
+Jake automatically detects an existing `justfile` alongside your `Jakefile` and exposes its recipes under a `just.` prefix:
 
-1. Keep your justfile during transition
-2. Run specific tasks with both tools to verify behavior
-3. Once confident, remove the justfile
+```bash
+jake --external just   # List discovered justfile recipes
+jake just.test         # Delegate to just while migrating
+```
+
+Move recipes over at your own pace, verify behavior side by side, and delete the `justfile` once you're done.
 
 ## See Also
 
-- [File Targets](/docs/file-targets/) - Learn about file-based caching
-- [Watch Mode](/docs/watch-mode/) - Automatic rebuilds
-- [Directives Reference](/reference/directives/) - All Jake directives
+- [External Build Systems](/docs/external-build-systems/) — Run Just recipes alongside Jake
+- [File Targets](/docs/file-targets/) — Learn about file-based caching
+- [Watch Mode](/docs/watch-mode/) — Automatic rebuilds
+- [Directives Reference](/reference/directives/) — All Jake directives

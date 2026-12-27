@@ -90,12 +90,11 @@ error: command exited with code 1
 
 - Run with `-v` (verbose) to see the failing command
 - Run with `-n` (dry-run) to see commands without executing
-- Use `@ignore` to continue on failure if appropriate:
+- Use `@ignore` (standalone or inline) to continue on failure if appropriate:
 
 ```jake
 task cleanup:
-    @ignore
-    rm -rf temp/     # Won't stop if this fails
+    @ignore rm -rf temp/     # Won't stop if this fails
     rm -rf cache/
 ```
 
@@ -111,6 +110,38 @@ error: No Jakefile found
 
 - Create a `Jakefile` in your project root
 - Use `-f` to specify the path: `jake -f scripts/Jakefile`
+
+## Missing Required Parameter
+
+```
+error: Missing required parameter 'env' for recipe 'deploy'
+```
+
+**Cause:** Recipe parameters without a default value (e.g., `task deploy env:`) are required.
+
+**Solutions:**
+
+- Pass the value when invoking Jake: `jake deploy production` or `jake deploy env=production`
+- Give the parameter an explicit default in the Jakefile (use `env=""` for an optional empty default)
+
+## Dangling or Misplaced Directive
+
+```
+error: expected recipe after '@desc'
+```
+
+**Cause:** A recipe-level directive (`@desc`, `@group`, `@alias`, `@timeout`, `@quiet`, `@silent`, `@hidden`, `@platform`, `@default`, `@needs`, `@cd`, `@shell`) was placed inside a recipe body instead of above the recipe header, or was separated from its recipe by a non-directive statement (like a variable or `@import`) or end of file.
+
+**Solution:** Move recipe metadata directives directly above the recipe header:
+
+```jake
+@desc "Deploy the app"
+@group ops
+task deploy:
+    ./deploy.sh
+```
+
+Note that `@cd`, `@shell`, `@needs`, `@require`, `@pre`, `@post`, `@on_error`, `@confirm`, `@cache`, `@watch`, `@ignore`, `@launch`, `@if`, and `@each` are valid inside recipe bodies; `@export` and `@dotenv` are top-level only.
 
 ## Missing Required Environment Variable
 

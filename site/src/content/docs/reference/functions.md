@@ -52,7 +52,7 @@ task info:
 | Windows  | `cmd /c start "" {target}` |
 
 ```jake
-docs_url = "https://jake.helge.dev"
+docs_url = "https://jakefile.dev"
 
 task open-docs:
     {{launch(docs_url)}}
@@ -61,7 +61,7 @@ task open-report:
     {{launch(coverage/index.html)}}
 ```
 
-On unsupported platforms (anything other than macOS, Linux, or Windows), `launch()` produces an error at evaluation time and the recipe will not run.
+`launch()` automatically shell-quotes targets that contain spaces or shell metacharacters (such as URLs with `?a=1&b=2`). On unsupported platforms (anything other than macOS, Linux, or Windows), `launch()` produces an error at evaluation time and the recipe will not run.
 
 ### Shell Config Detection
 
@@ -117,7 +117,7 @@ task deploy-component:
 
 If a function receives an argument it can't handle (e.g., `launch()` on an unsupported OS), Jake reports the error and stops before executing any commands in the recipe. The error identifies the failing expression.
 
-If the argument to a function is an identifier that doesn't match any defined variable, Jake passes the literal identifier text through to the function. So `{{basename(unknown)}}` becomes `basename("unknown")` → `unknown`. This is intentional: it lets you write `{{basename(src/main.ts)}}` without quoting. If you want the empty-string-on-undefined behavior, define the variable up top with an empty default:
+If the argument to a function is quoted (`"..."` or `'...'`), Jake treats it strictly as a literal string and preserves inner whitespace instead of looking up a variable. If an unquoted argument doesn't match any defined variable, Jake passes the literal text through to the function — so `{{basename(src/main.ts)}}` works without extra quotes. If you want an empty string when a variable isn't set, define it up top with an empty default:
 
 ```jake
 maybe = ""

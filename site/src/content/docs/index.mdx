@@ -19,9 +19,15 @@ import { Card, CardGrid, Code } from '@astrojs/starlight/components';
 
 ## Install in seconds
 
+With Homebrew (macOS / Linux):
+
+<Code code="brew install helgesverre/tap/jake" lang="bash" />
+
+Or via install script:
+
 <Code code="curl -fsSL https://jakefile.dev/install.sh | sh" lang="bash" />
 
-Or build from source with Zig:
+Or build from source with Zig (0.15.2+):
 
 <Code code={`git clone https://github.com/HelgeSverre/jake.git
 cd jake && zig build -Doptimize=ReleaseFast
@@ -33,7 +39,7 @@ cp zig-out/bin/jake ~/.local/bin/`} lang="bash" />
 
 <CardGrid>
   <Card title="File Dependencies" icon="document">
-    Like Make, Jake tracks file modifications and only rebuilds what's needed.
+    Like Make, Jake tracks input files with SHA-256 content hashes and only rebuilds what changed.
   </Card>
   <Card title="Clean Syntax" icon="pencil">
     Like Just, Jake uses a readable, modern syntax without cryptic symbols.
@@ -93,7 +99,7 @@ Run it:
 ```bash
 jake              # Run default task
 jake test         # Run tests
-jake -j4 all      # Parallel execution
+jake -j4 deploy   # Parallel execution
 jake -w build     # Watch mode
 jake -l           # List tasks
 ```

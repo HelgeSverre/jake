@@ -51,7 +51,7 @@ jake              # Run default task
 jake test         # Run tests (builds first)
 jake -l           # List available tasks
 jake -w build     # Watch mode - rebuild on changes
-jake -j4 all      # Parallel execution
+jake -j4 test     # Parallel execution
 ```
 
 ## Installation
@@ -105,7 +105,7 @@ OPTIONS:
   -l, --list              List recipes
   -a, --all               Include hidden recipes (with -l)
       --short             One recipe per line
-  --summary           Space-separated recipe names
+      --summary           Space-separated recipe names
       --json              JSON output for listing modes
   -s, --show [RECIPE]     Show detailed recipe info (defaults to recipe on the line)
       --group GROUP       Filter recipes by group
@@ -128,7 +128,11 @@ OPTIONS:
       --check             Validate formatting (with --fmt)
       --dump              Print formatted Jakefile (with --fmt)
       --web               Start web UI server
-      --port PORT         Web UI port
+      --port PORT         Web UI port (requires --web)
+
+SUBCOMMANDS:
+  jake init [-t TEMPLATE] [-p PATH]   Scaffold a starter Jakefile
+  jake upgrade [--check]              Self-update Jake from GitHub Releases
 ```
 
 See [CLI Reference](GUIDE.md#cli-reference) for full details.

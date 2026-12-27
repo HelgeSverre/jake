@@ -128,7 +128,7 @@ file app: main.c util.c
     gcc -o app main.c util.c
 ```
 
-This only runs if `main.c` or `util.c` are newer than `app`.
+Jake tracks `main.c` and `util.c` with SHA-256 content hashes, so `app` only rebuilds when it's missing or a source file's contents actually changed.
 
 ### 4. Built-in Help
 
@@ -214,10 +214,11 @@ fi
 @dotenv ".env.local"
 
 @require DATABASE_URL API_KEY
-
 task deploy:
     echo "Using $DATABASE_URL"
 ```
+
+Stack `@require` directly above a recipe (or put it inside the recipe body) to check variables only when that recipe runs. Leave a blank line after `@require` at the top level to validate them for every recipe in the file.
 
 ## Complete Migration Example
 
@@ -351,7 +352,7 @@ task deploy env="staging": [build]
 | --------------------------- | ---------------------------- |
 | `./build.sh`                | `jake`                       |
 | `./build.sh build`          | `jake build`                 |
-| `./build.sh deploy staging` | `jake deploy env=staging`    |
+| `./build.sh deploy staging` | `jake deploy staging` or `jake deploy env=staging` |
 | `./build.sh help`           | `jake --list`                |
 | N/A                         | `jake -j4 build` (parallel)  |
 | N/A                         | `jake -w build` (watch mode) |

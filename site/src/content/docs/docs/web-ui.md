@@ -87,7 +87,11 @@ View all your recipes with:
 
 ### Private Recipe Filtering
 
-Private recipes (names starting with `_` or marked with `@hidden`) are automatically hidden, matching `--list` behavior.
+Private recipes (names starting with `_` or marked with `@hidden`) are hidden from the UI and cannot be executed through the WebSocket API, matching `--list` behavior.
+
+### Local-Only Security
+
+The Web UI binds to `127.0.0.1` only. WebSocket connections validate loopback `Host` and `Origin` headers (blocking cross-site WebSocket hijacking and DNS rebinding), enforce RFC 6455 client frame masking, and never expose Jakefile variable values in the initial state payload.
 
 ## Workflow
 

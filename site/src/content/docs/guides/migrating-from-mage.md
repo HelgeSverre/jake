@@ -6,7 +6,7 @@ tableOfContents:
   maxHeadingLevel: 2
 ---
 
-Mage (magefile.org) uses Go functions as build tasks. Jake provides similar functionality with a simpler DSL that doesn't require compiling.
+Mage (magefile.org) uses Go functions as build tasks. Jake gives you the same workflow in a concise DSL with sub-2ms startup — no Go compilation step before tasks can run.
 
 ## Syntax Comparison
 
@@ -356,7 +356,7 @@ task docker-push:
 | `mage build`          | `jake build`             |
 | `mage -l`             | `jake --list`            |
 | `mage -v build`       | `jake -v build`          |
-| `mage docker:build`   | `jake docker-build`      |
+| `mage docker:build`   | `jake docker.build` (with `@import ... as docker`) |
 | `mage -compile ./bin` | Not needed (interpreted) |
 
 ## Key Differences
@@ -371,11 +371,11 @@ task docker-push:
 
 ## What You Gain
 
-1. **No compilation** - Runs immediately
-2. **File dependency tracking** - Built-in `file` recipes
-3. **Simpler syntax** - No Go boilerplate
-4. **Parallel execution** - Built-in with `-j`
-5. **Watch mode** - `jake -w build`
+1. **No compilation step** — Starts in under 2ms with no cached Go binary to rebuild
+2. **File dependency tracking** — Built-in SHA-256 `file` recipes
+3. **Simpler syntax** — No Go boilerplate or build tags
+4. **Parallel execution** — Built-in dependency graph scheduling with `-j`
+5. **Watch mode** — `jake -w build`
 
 ## What You Lose
 

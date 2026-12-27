@@ -6,7 +6,7 @@ tableOfContents:
   maxHeadingLevel: 2
 ---
 
-Doit (pydoit.org) is a Python-based build tool. If you're looking for a simpler, faster alternative, Jake provides similar functionality without requiring Python.
+Doit (pydoit.org) is a Python-based build tool. Jake covers the same incremental build workflow as a single native binary — no Python runtime or virtualenv needed.
 
 ## Syntax Comparison
 
@@ -65,7 +65,7 @@ task clean:
     rm -f app
 ```
 
-Doit uses MD5 checksums; Jake also uses content-based tracking.
+Doit uses MD5 checksums; Jake tracks inputs with SHA-256 content hashes.
 
 ## Task Dependencies
 
@@ -148,12 +148,12 @@ file baz.o: baz.c
     gcc -c baz.c -o baz.o
 ```
 
-Or use `@each` for dynamic iteration:
+Or use `@each` with `without_extension()` for dynamic iteration:
 
 ```jake
 task compile-all:
     @each foo.c bar.c baz.c
-        gcc -c {{item}} -o {{item}}.o
+        gcc -c {{item}} -o {{without_extension(item)}}.o
     @end
 ```
 
@@ -338,19 +338,19 @@ task deploy env="staging": [build, test]
 | `doit build`        | `jake build`         |
 | `doit clean`        | `jake clean`         |
 | `doit -n`           | `jake -n`            |
-| `doit --parallel 4` | `jake -j4`           |
-| `doit forget`       | Clear `.jake/` cache |
+| `doit --parallel 4` | `jake -j4 build`          |
+| `doit forget`       | `rm -rf .jake`            |
 
 ## Key Differences
 
-| Feature             | Doit           | Jake                 |
-| ------------------- | -------------- | -------------------- |
-| **Language**        | Python         | Zig (single binary)  |
-| **Config**          | Python code    | Simple DSL           |
-| **Dependencies**    | MD5 checksum   | Checksum-based       |
-| **Actions**         | Python + shell | Shell (call scripts) |
-| **Task generators** | `yield`        | Manual or `@each`    |
-| **Setup**           | `pip install`  | Single binary        |
+| Feature             | Doit           | Jake                  |
+| ------------------- | -------------- | --------------------- |
+| **Language**        | Python         | Zig (single binary)   |
+| **Config**          | Python code    | Simple DSL            |
+| **Dependencies**    | MD5 checksum   | SHA-256 content hash  |
+| **Actions**         | Python + shell | Shell (call scripts)  |
+| **Task generators** | `yield`        | Explicit or `@each`   |
+| **Setup**           | `pip install`  | Single binary         |
 
 ## What You Gain
 

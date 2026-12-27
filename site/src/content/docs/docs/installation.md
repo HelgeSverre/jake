@@ -3,7 +3,15 @@ title: Installation
 description: How to install Jake on your system.
 ---
 
-## Quick Install (Recommended)
+## Homebrew (macOS / Linux)
+
+```bash
+brew install helgesverre/tap/jake
+```
+
+Upgrade later with `brew upgrade helgesverre/tap/jake`. Covers macOS and Linux on Intel and Apple Silicon / ARM64.
+
+## Quick Install Script
 
 ```bash
 curl -fsSL jakefile.dev/install.sh | sh
@@ -14,11 +22,17 @@ This downloads the latest release binary for your platform (Linux, macOS).
 ### Environment Variables
 
 - `JAKE_VERSION` - Install a specific version (default: latest)
-- `JAKE_INSTALL` - Installation directory (default: ~/.local/bin)
+- `JAKE_INSTALL` - Installation directory (default: `~/.local/bin`)
+
+To self-update an existing standalone install later, run:
+
+```bash
+jake upgrade
+```
 
 ## From Source
 
-Requires [Zig](https://ziglang.org/) 0.15.2 or later:
+Requires [Zig](https://ziglang.org/) 0.15.x (0.15.2+):
 
 ```bash
 git clone https://github.com/HelgeSverre/jake.git

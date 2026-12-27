@@ -6,7 +6,7 @@ tableOfContents:
   maxHeadingLevel: 2
 ---
 
-Taskfile (taskfile.dev) is a popular YAML-based task runner. Jake provides similar features with a more concise syntax.
+Taskfile (taskfile.dev) is a YAML-based task runner. Jake covers the same ground with a lighter, Make-inspired syntax — no YAML indentation or `version:` boilerplate.
 
 ## Syntax Comparison
 
@@ -68,12 +68,13 @@ tasks:
 
 ### Jake
 
+Jake variables hold static strings rather than shell-evaluated expressions. Use shell substitution inside the command when you need dynamic output:
+
 ```jake
 app_name = "myapp"
-version = `git describe --tags`
 
 task show:
-    echo "{{app_name}} v{{version}}"
+    echo "{{app_name}} v$(git describe --tags)"
 ```
 
 ## Dependencies
@@ -134,7 +135,7 @@ file dist/bundle.js: src/**/*.js package.json
     esbuild src/index.js --bundle --outfile=dist/bundle.js
 ```
 
-Jake uses checksum-based tracking like Taskfile, but with a cleaner syntax.
+Jake tracks file dependencies with SHA-256 content hashes, just like Taskfile's checksum method, so changes are caught even when modification timestamps match.
 
 ## Environment Variables
 
@@ -190,11 +191,13 @@ tasks:
 ### Jake
 
 ```jake
-@import "tasks/docker.jake" as docker
+@import "tasks/docker.jake" as docker rooted
 
 task build: [docker.build]
     echo "Build complete"
 ```
+
+The trailing `rooted` modifier (or a `@rooted` directive inside `tasks/docker.jake`) runs the imported module's recipes relative to its own directory, matching Taskfile's `dir:` option.
 
 ## Preconditions
 
@@ -217,19 +220,18 @@ tasks:
 ```jake
 @needs kubectl
 task deploy:
-    @if not exists(.env)
+    @if !exists(.env)
         echo ".env file required"
         exit 1
     @end
     kubectl apply -f deploy.yaml
 ```
 
-Or more concisely with `@require` for environment checks:
+Or more concisely with `@require` for environment checks (stacked directly above the recipe so it only runs for `deploy`; leave a blank line after `@require` to check globally):
 
 ```jake
 @require KUBECONFIG
 @needs kubectl
-
 task deploy:
     kubectl apply -f deploy.yaml
 ```
@@ -426,23 +428,23 @@ task deploy: [test]
 
 ## CLI Comparison
 
-| Taskfile                | Jake                 |
-| ----------------------- | -------------------- |
-| `task`                  | `jake`               |
-| `task build`            | `jake build`         |
-| `task --list`           | `jake --list`        |
-| `task --dry`            | `jake -n`            |
-| `task --watch`          | `jake -w`            |
-| `task --parallel t1 t2` | `jake -j t1 t2`      |
-| `task --force`          | Delete cache, re-run |
-| `task VAR=value`        | `jake var=value`     |
+| Taskfile                | Jake                                        |
+| ----------------------- | ------------------------------------------- |
+| `task`                  | `jake`                                      |
+| `task build`            | `jake build`                                |
+| `task --list`           | `jake --list`                               |
+| `task --dry`            | `jake -n`                                   |
+| `task --watch`          | `jake -w`                                   |
+| `task --parallel t1 t2` | `jake -j all` (with `task all: [t1, t2]`)   |
+| `task --force`          | `rm -rf .jake && jake build`                |
+| `task build VAR=value`  | `jake build var=value` (or `VAR=value jake build`) |
 
 ## Key Differences
 
-1. **Syntax**: Jake uses a Makefile-inspired DSL instead of YAML
-2. **File recipes**: Jake has dedicated `file` keyword vs `sources/generates`
-3. **Simpler structure**: No version declaration or nesting required
-4. **Single binary**: Both are single binaries, but Jake is smaller (Zig vs Go)
+1. **Syntax** — Jake uses a Makefile-inspired DSL instead of YAML, with no `version:` header or deep nesting
+2. **File recipes** — Dedicated `file` targets replace `sources:` / `generates:` blocks
+3. **Parallelism** — Jake runs one target recipe and parallelizes its dependency graph with `-j`
+4. **Footprint** — Single native Zig binary with sub-2ms startup
 
 ## What You Keep
 

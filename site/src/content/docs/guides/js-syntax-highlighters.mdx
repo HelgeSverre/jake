@@ -302,7 +302,7 @@ CFLAGS = "-Wall -O2"
 @dotenv
 
 task build target="release": [clean]
-    @if eq(target, "debug")
+    @if eq({{target}}, "debug")
         echo "Debug build"
         {{CC}} {{CFLAGS}} -g src/*.c -o bin/app
     @else
