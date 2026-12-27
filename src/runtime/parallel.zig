@@ -15,6 +15,8 @@ const cache_mod = @import("cache.zig");
 const JakefileIndex = @import("../frontend/jakefile_index.zig").JakefileIndex;
 const color_mod = @import("../output/color.zig");
 const context_mod = @import("context.zig");
+const env_mod = @import("env.zig");
+const hooks_mod = @import("hooks.zig");
 const event_emitter_mod = @import("../output/event_emitter.zig");
 const system = @import("../util/system.zig");
 
@@ -23,6 +25,8 @@ const Recipe = parser.Recipe;
 const Executor = executor_mod.Executor;
 const ExecuteError = executor_mod.ExecuteError;
 const Context = context_mod.Context;
+const Environment = env_mod.Environment;
+const HookRunner = hooks_mod.HookRunner;
 
 fn printParallelWarning(prefix: []const u8, err: anyerror) void {
     const stderr = compat.getStdErr();
@@ -64,6 +68,8 @@ pub const ParallelExecutor = struct {
     suppress_summary: bool = false, // Skip success footer when --silent or the target recipe is @silent
     cache: cache_mod.Cache,
     owns_cache: bool, // When false, caller is responsible for saving/merging
+    shared_env: ?*const Environment = null,
+    shared_hooks: ?*const HookRunner = null,
     color: color_mod.Color,
     theme: color_mod.Theme,
     ctx: Context,
@@ -91,14 +97,14 @@ pub const ParallelExecutor = struct {
             allocator.destroy(owned_index);
             return err;
         };
-        var exec = initInternal(allocator, jakefile, owned_index, thread_count, null);
+        var exec = initInternal(allocator, jakefile, owned_index, thread_count, null, null, null, null);
         exec.owned_index = owned_index;
         exec.index = owned_index;
         return exec;
     }
 
     pub fn initWithIndex(allocator: std.mem.Allocator, jakefile: *const Jakefile, index: *const JakefileIndex, thread_count: usize) ParallelExecutor {
-        return initInternal(allocator, jakefile, index, thread_count, null);
+        return initInternal(allocator, jakefile, index, thread_count, null, null, null, null);
     }
 
     pub fn initWithIndexAndContext(
@@ -108,7 +114,23 @@ pub const ParallelExecutor = struct {
         ctx: *const Context,
         thread_count: usize,
     ) ParallelExecutor {
-        return initInternal(allocator, jakefile, index, thread_count, ctx);
+        return initInternal(allocator, jakefile, index, thread_count, ctx, null, null, null);
+    }
+
+    /// Initialize for `Executor.executeParallel` with an already-forked cache
+    /// and shared read-only Environment/HookRunner so workers avoid redundant
+    /// `.env` and `.jake/cache` disk I/O.
+    pub fn initWithSharedState(
+        allocator: std.mem.Allocator,
+        jakefile: *const Jakefile,
+        index: *const JakefileIndex,
+        ctx: *const Context,
+        thread_count: usize,
+        initial_cache: cache_mod.Cache,
+        shared_env: *const Environment,
+        shared_hooks: *const HookRunner,
+    ) ParallelExecutor {
+        return initInternal(allocator, jakefile, index, thread_count, ctx, initial_cache, shared_env, shared_hooks);
     }
 
     fn initInternal(
@@ -117,11 +139,19 @@ pub const ParallelExecutor = struct {
         index: *const JakefileIndex,
         thread_count: usize,
         ctx: ?*const Context,
+        initial_cache: ?cache_mod.Cache,
+        shared_env: ?*const Environment,
+        shared_hooks: ?*const HookRunner,
     ) ParallelExecutor {
-        var cache = cache_mod.Cache.init(allocator);
-        cache.load() catch |err| {
-            printParallelWarning("failed to load cache", err);
+        const cache = if (initial_cache) |c| c else blk: {
+            var loaded = cache_mod.Cache.init(allocator);
+            loaded.load() catch |err| {
+                printParallelWarning("failed to load cache", err);
+            };
+            break :blk loaded;
         };
+
+        const effective_color = if (ctx) |context| context.color else color_mod.init();
 
         return .{
             .allocator = allocator,
@@ -137,9 +167,11 @@ pub const ParallelExecutor = struct {
             .dry_run = if (ctx) |context| context.dry_run else false,
             .verbose = if (ctx) |context| context.verbose else false,
             .cache = cache,
-            .owns_cache = ctx == null, // When created with context, caller manages cache
-            .color = color_mod.init(),
-            .theme = color_mod.Theme.init(),
+            .owns_cache = ctx == null and initial_cache == null, // When created with context, caller manages cache
+            .shared_env = shared_env,
+            .shared_hooks = shared_hooks,
+            .color = effective_color,
+            .theme = color_mod.Theme.withColor(effective_color),
             .ctx = if (ctx) |context| context.* else .{
                 .color = color_mod.Color{ .enabled = false },
             },
@@ -342,6 +374,27 @@ pub const ParallelExecutor = struct {
 
         // Determine actual thread count (don't spawn more threads than ready tasks)
         const max_threads = @min(self.thread_count, self.nodes.items.len);
+
+        // If standalone caller didn't supply shared read-only env/hooks, build
+        // them once for this run instead of re-reading `.env` per worker task.
+        var local_runtime: ?context_mod.RuntimeContext = null;
+        defer if (local_runtime) |*rt| {
+            self.shared_env = null;
+            self.shared_hooks = null;
+            rt.deinit();
+        };
+        if (self.shared_env == null or self.shared_hooks == null) {
+            var rt = context_mod.RuntimeContext.init(self.allocator);
+            rt.save_cache_on_deinit = false;
+            errdefer rt.deinit();
+            rt.configure(self.jakefile, self.index) catch |err| switch (err) {
+                error.OutOfMemory => return ExecuteError.OutOfMemory,
+                else => return ExecuteError.CommandFailed,
+            };
+            local_runtime = rt;
+            self.shared_env = &local_runtime.?.environment;
+            self.shared_hooks = &local_runtime.?.hook_runner;
+        }
 
         if (max_threads <= 1 or self.dry_run) {
             // Single-threaded execution for simplicity in dry-run or single thread
@@ -592,6 +645,12 @@ pub const ParallelExecutor = struct {
         cb.executor.output_mutex.lock();
         defer cb.executor.output_mutex.unlock();
 
+        if (cb.executor.ctx.output_callback) |upstream_cb| {
+            if (cb.executor.ctx.output_callback_ctx) |upstream_ctx| {
+                upstream_cb(upstream_ctx, line, is_stderr);
+                return;
+            }
+        }
         const output = if (is_stderr) compat.getStdErr() else compat.getStdOut();
         output.writeAll(line) catch {};
         output.writeAll("\n") catch {};
@@ -617,36 +676,56 @@ pub const ParallelExecutor = struct {
         var output_ctx = OutputCallbackContext{ .executor = self };
         worker_ctx.output_callback_ctx = &output_ctx;
 
-        var worker = Executor.initWithIndex(self.allocator, self.jakefile, self.index) catch |err| {
-            self.rememberError(switch (err) {
-                error.OutOfMemory => ExecuteError.OutOfMemory,
-                else => ExecuteError.CommandFailed,
-            });
-            return .failed_before_run;
-        };
-        worker.ctx = &worker_ctx;
-        worker.color = self.color;
-        worker.theme = self.theme;
-        worker.hook_runner.color = self.color;
-        worker.hook_runner.theme = self.theme;
-
         // Fork the shared cache into an isolated snapshot so the worker can read/write
         // without holding cache_mutex during the entire recipe execution. The fork
         // remembers only keys it changes, so publishing cannot overwrite a sibling's
         // newer record with an unchanged value from this worker's snapshot.
-        const cache_snapshot = blk: {
+        var worker_cache = blk: {
+            if (worker_ctx.dry_run) {
+                break :blk cache_mod.Cache.init(self.allocator);
+            }
             self.cache_mutex.lock();
             defer self.cache_mutex.unlock();
-            break :blk self.cache.fork(self.allocator);
+            break :blk self.cache.fork(self.allocator) catch {
+                self.rememberError(ExecuteError.OutOfMemory);
+                return .failed_before_run;
+            };
         };
-        const snapshot = cache_snapshot catch {
-            self.rememberError(ExecuteError.OutOfMemory);
-            worker.deinitWithoutSavingCache();
-            return .failed_before_run;
-        };
+        defer worker_cache.deinit();
 
-        worker.cache.deinit();
-        worker.cache.* = snapshot;
+        var worker = if (self.shared_env != null and self.shared_hooks != null)
+            Executor.initParallelWorker(
+                self.allocator,
+                self.jakefile,
+                self.index,
+                &worker_ctx,
+                &worker_cache,
+                self.shared_env.?.*,
+                self.shared_hooks.?.*,
+                self.color,
+                self.theme,
+            ) catch {
+                self.rememberError(ExecuteError.OutOfMemory);
+                return .failed_before_run;
+            }
+        else blk: {
+            var w = Executor.initWithIndex(self.allocator, self.jakefile, self.index) catch |err| {
+                self.rememberError(switch (err) {
+                    error.OutOfMemory => ExecuteError.OutOfMemory,
+                    else => ExecuteError.CommandFailed,
+                });
+                return .failed_before_run;
+            };
+            w.ctx = &worker_ctx;
+            w.color = self.color;
+            w.theme = self.theme;
+            w.hook_runner.color = self.color;
+            w.hook_runner.theme = self.theme;
+            w.cache.deinit();
+            w.cache.* = worker_cache;
+            worker_cache = cache_mod.Cache.init(self.allocator); // ownership transferred to w.cache
+            break :blk w;
+        };
         defer worker.deinitWithoutSavingCache();
 
         if (worker_ctx.isCancelled()) {

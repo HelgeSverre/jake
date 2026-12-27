@@ -249,27 +249,15 @@ pub const Environment = struct {
     /// Build environment map for child process
     /// Returns a slice of key=value strings suitable for Child.env_map
     pub fn buildEnvMap(self: *const Environment, allocator: std.mem.Allocator) !std.process.EnvMap {
-        var env_map = std.process.EnvMap.init(allocator);
+        // Start directly from the system env map and mutate in-place to avoid
+        // copying every OS environment variable twice per command invocation.
+        var env_map = std.process.getEnvMap(allocator) catch |err| blk: {
+            if (err == error.OutOfMemory) return err;
+            break :blk std.process.EnvMap.init(allocator);
+        };
         errdefer env_map.deinit();
 
-        // First, copy all system environment variables
-        var env_iter = std.process.getEnvMap(allocator) catch |err| {
-            if (err == error.OutOfMemory) return err;
-            // If we can't get system env, continue with just our vars
-            var iter = self.vars.iterator();
-            while (iter.next()) |entry| {
-                try env_map.put(entry.key_ptr.*, entry.value_ptr.*);
-            }
-            return env_map;
-        };
-        defer env_iter.deinit();
-
-        var sys_iter = env_iter.iterator();
-        while (sys_iter.next()) |entry| {
-            try env_map.put(entry.key_ptr.*, entry.value_ptr.*);
-        }
-
-        // Then overlay our custom variables (they take precedence)
+        // Overlay our custom variables
         var iter = self.vars.iterator();
         while (iter.next()) |entry| {
             try env_map.put(entry.key_ptr.*, entry.value_ptr.*);

@@ -149,7 +149,8 @@ pub fn loadJakefile(allocator: std.mem.Allocator, path: []const u8) !LoadedJakef
     errdefer runtime.deinit();
     try runtime.configure(&jakefile, &index);
 
-    const watch_files = try collectWatchFiles(allocator, actual_path, base_dir);
+    const imported_files: []const []const u8 = if (import_allocations) |allocs| allocs.imported_files else &.{};
+    const watch_files = try collectWatchFiles(allocator, actual_path, base_dir, imported_files);
     errdefer {
         for (watch_files) |watch_file| {
             allocator.free(watch_file);
@@ -169,7 +170,14 @@ pub fn loadJakefile(allocator: std.mem.Allocator, path: []const u8) !LoadedJakef
     };
 }
 
-fn collectWatchFiles(allocator: std.mem.Allocator, root_path: []const u8, base_dir: []const u8) ![]const []const u8 {
+/// Build the watch-file list directly from already-resolved import paths and
+/// external build files without re-opening or re-parsing any Jakefile.
+fn collectWatchFiles(
+    allocator: std.mem.Allocator,
+    root_path: []const u8,
+    base_dir: []const u8,
+    imported_files: []const []const u8,
+) ![]const []const u8 {
     const project_root_abs = try std.fs.cwd().realpathAlloc(allocator, ".");
     defer allocator.free(project_root_abs);
 
@@ -182,54 +190,17 @@ fn collectWatchFiles(allocator: std.mem.Allocator, root_path: []const u8, base_d
     var watch_files: std.ArrayListUnmanaged([]const u8) = .empty;
     errdefer deinitOwnedStringList(allocator, &watch_files);
 
-    var seen_realpaths: std.StringHashMapUnmanaged(void) = .empty;
-    defer {
-        var key_iter = seen_realpaths.keyIterator();
-        while (key_iter.next()) |key| {
-            allocator.free(key.*);
-        }
-        seen_realpaths.deinit(allocator);
+    const root_watch_path = try relativizeWatchPath(allocator, project_root_abs, root_abs);
+    try appendOwnedUniquePath(allocator, &watch_files, root_watch_path);
+
+    for (imported_files) |import_abs| {
+        const watch_path = try relativizeWatchPath(allocator, project_root_abs, import_abs);
+        try appendOwnedUniquePath(allocator, &watch_files, watch_path);
     }
 
-    try collectImportWatchFiles(allocator, &watch_files, &seen_realpaths, project_root_abs, root_abs);
     try collectExternalWatchFiles(allocator, &watch_files, project_root_abs, base_dir);
 
     return try watch_files.toOwnedSlice(allocator);
-}
-
-fn collectImportWatchFiles(
-    allocator: std.mem.Allocator,
-    watch_files: *std.ArrayListUnmanaged([]const u8),
-    seen_realpaths: *std.StringHashMapUnmanaged(void),
-    project_root_abs: []const u8,
-    file_abs: []const u8,
-) !void {
-    if (seen_realpaths.contains(file_abs)) {
-        return;
-    }
-
-    const seen_key = try allocator.dupe(u8, file_abs);
-    errdefer allocator.free(seen_key);
-    try seen_realpaths.put(allocator, seen_key, {});
-
-    const watch_path = try relativizeWatchPath(allocator, project_root_abs, file_abs);
-    try appendOwnedUniquePath(allocator, watch_files, watch_path);
-
-    const file = try std.fs.openFileAbsolute(file_abs, .{});
-    defer file.close();
-
-    const source = try file.readToEndAlloc(allocator, 1024 * 1024);
-    defer allocator.free(source);
-
-    var imported = try parseJakefileSource(allocator, source, file_abs);
-    defer imported.deinit(allocator);
-
-    const file_dir = std.fs.path.dirname(file_abs) orelse ".";
-    for (imported.imports) |directive| {
-        const import_abs = try resolveImportAbsolutePath(allocator, directive.path, file_dir);
-        defer allocator.free(import_abs);
-        try collectImportWatchFiles(allocator, watch_files, seen_realpaths, project_root_abs, import_abs);
-    }
 }
 
 pub fn isParseError(err: anyerror) bool {
@@ -286,17 +257,6 @@ fn collectExternalWatchFiles(
     }
 }
 
-fn resolveImportAbsolutePath(allocator: std.mem.Allocator, path: []const u8, base_dir: []const u8) ![]u8 {
-    if (std.fs.path.isAbsolute(path)) {
-        return try allocator.dupe(u8, path);
-    }
-
-    const joined = try std.fs.path.join(allocator, &[_][]const u8{ base_dir, path });
-    defer allocator.free(joined);
-
-    return try std.fs.cwd().realpathAlloc(allocator, joined);
-}
-
 fn relativizeWatchPath(allocator: std.mem.Allocator, project_root_abs: []const u8, path_abs: []const u8) ![]u8 {
     if (!std.fs.path.isAbsolute(path_abs)) {
         return try allocator.dupe(u8, path_abs);
@@ -314,6 +274,7 @@ fn joinBasePath(allocator: std.mem.Allocator, base_dir: []const u8, file_name: [
 }
 
 fn appendOwnedUniquePath(allocator: std.mem.Allocator, watch_files: *std.ArrayListUnmanaged([]const u8), path: []u8) !void {
+    errdefer allocator.free(path);
     for (watch_files.items) |existing| {
         if (std.mem.eql(u8, existing, path)) {
             allocator.free(path);

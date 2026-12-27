@@ -186,6 +186,9 @@ pub const WebUIServer = struct {
         self.server = try address.listen(.{
             .reuse_address = true,
         });
+        if (self.port == 0) {
+            self.port = self.server.?.listen_address.getPort();
+        }
         self.running.store(true, .release);
 
         std.debug.print("\n  Jake Web UI running at http://127.0.0.1:{d}/\n", .{self.port});
@@ -321,19 +324,9 @@ pub const WebUIServer = struct {
             try json.appendSlice(self.allocator, "}");
         }
 
-        try json.appendSlice(self.allocator, "],\"variables\":{");
-
-        // Add variables
-        for (self.variables, 0..) |variable, i| {
-            if (i > 0) try json.append(self.allocator, ',');
-            try json.appendSlice(self.allocator, "\"");
-            try appendJsonEscaped(self.allocator, &json, variable.name);
-            try json.appendSlice(self.allocator, "\":\"");
-            try appendJsonEscaped(self.allocator, &json, variable.value);
-            try json.appendSlice(self.allocator, "\"");
-        }
-
-        try json.appendSlice(self.allocator, "}}");
+        // Keep the `variables` key as an empty object for schema compatibility
+        // without exposing potentially sensitive Jakefile variables over /ws.
+        try json.appendSlice(self.allocator, "],\"variables\":{}}");
 
         // Cache and return
         self.init_message = try json.toOwnedSlice(self.allocator);
@@ -365,7 +358,7 @@ pub const WebUIServer = struct {
         // Do not read past the header terminator: a pipelined first frame
         // must remain available to the WebSocket reader.
         var buf: [4096]u8 = undefined;
-        const request = readHttpHeader(conn.stream, &buf) catch {
+        const request = readHttpHeaderFromStream(conn.stream, &buf) catch {
             conn.stream.close();
             return;
         };
@@ -379,18 +372,50 @@ pub const WebUIServer = struct {
 
         // Extract method and path
         var parts = std.mem.splitScalar(u8, request_line, ' ');
-        _ = parts.next() orelse {
+        const method = parts.next() orelse {
             conn.stream.close();
             return;
-        }; // method
+        };
         const path = parts.next() orelse {
             conn.stream.close();
             return;
         };
 
+        // Only GET requests are supported by the Web UI server.
+        if (!std.mem.eql(u8, method, "GET")) {
+            defer conn.stream.close();
+            try serveStatus(conn.stream, "405 Method Not Allowed", "Method Not Allowed");
+            return;
+        }
+
+        // Prevent DNS rebinding by validating the Host header when present.
+        if (findHeader(request, "Host")) |host| {
+            if (!isAllowedHost(host, self.port)) {
+                defer conn.stream.close();
+                try serveStatus(conn.stream, "403 Forbidden", "Forbidden");
+                return;
+            }
+        }
+
         // Check for WebSocket upgrade
         if (std.mem.eql(u8, path, "/ws")) {
             if (isWebSocketUpgrade(request)) {
+                // Prevent Cross-Site WebSocket Hijacking (CSWSH): browsers
+                // always send Origin on WebSocket upgrades.
+                if (findHeader(request, "Origin")) |origin| {
+                    if (!isAllowedOrigin(origin, self.port)) {
+                        defer conn.stream.close();
+                        try serveStatus(conn.stream, "403 Forbidden", "Forbidden");
+                        return;
+                    }
+                }
+                if (findHeader(request, "Sec-WebSocket-Version")) |ver| {
+                    if (!std.mem.eql(u8, std.mem.trim(u8, ver, " \t"), "13")) {
+                        defer conn.stream.close();
+                        try serveStatus(conn.stream, "426 Upgrade Required", "Upgrade Required");
+                        return;
+                    }
+                }
                 // Handle WebSocket upgrade and spawn thread for the connection
                 self.handleWebSocketUpgrade(conn, request) catch {
                     conn.stream.close();
@@ -521,6 +546,13 @@ pub const WebUIServer = struct {
                 if (self.jakefile == null or self.index == null or self.runtime == null) {
                     client.sendText("{\"type\":\"error\",\"message\":\"No Jakefile loaded\"}") catch {};
                     return;
+                }
+
+                if (self.index.?.getRecipe(request.task_name)) |recipe| {
+                    if (recipe.isPrivate()) {
+                        client.sendText("{\"type\":\"error\",\"message\":\"Cannot run private recipe\"}") catch {};
+                        return;
+                    }
                 }
 
                 if (!self.isRunning()) return;
@@ -905,7 +937,55 @@ pub const WebUIServer = struct {
 
 fn isWebSocketUpgrade(request: []const u8) bool {
     const upgrade = findHeader(request, "Upgrade") orelse return false;
-    return std.ascii.eqlIgnoreCase(upgrade, "websocket");
+    return std.ascii.eqlIgnoreCase(std.mem.trim(u8, upgrade, " \t"), "websocket");
+}
+
+/// Returns true if a Host header targets loopback (127.0.0.1, localhost, or [::1])
+/// on the server's bound port (or port omitted).
+fn isAllowedHost(host_raw: []const u8, port: u16) bool {
+    const host = std.mem.trim(u8, host_raw, " \t");
+    if (host.len == 0) return false;
+
+    var host_only: []const u8 = host;
+    var port_str: ?[]const u8 = null;
+
+    if (host[0] == '[') {
+        const close = std.mem.indexOfScalar(u8, host, ']') orelse return false;
+        host_only = host[0 .. close + 1];
+        if (close + 1 < host.len) {
+            if (host[close + 1] != ':') return false;
+            port_str = host[close + 2 ..];
+        }
+    } else if (std.mem.lastIndexOfScalar(u8, host, ':')) |colon| {
+        host_only = host[0..colon];
+        port_str = host[colon + 1 ..];
+    }
+
+    const valid_name = std.ascii.eqlIgnoreCase(host_only, "localhost") or
+        std.mem.eql(u8, host_only, "127.0.0.1") or
+        std.mem.eql(u8, host_only, "[::1]");
+    if (!valid_name) return false;
+
+    if (port_str) |p_str| {
+        const parsed_port = std.fmt.parseInt(u16, p_str, 10) catch return false;
+        if (port != 0 and parsed_port != port) return false;
+    }
+    return true;
+}
+
+/// Returns true if an Origin header matches this local WebUI server.
+fn isAllowedOrigin(origin_raw: []const u8, port: u16) bool {
+    const origin = std.mem.trim(u8, origin_raw, " \t");
+    const rest = if (std.mem.startsWith(u8, origin, "http://"))
+        origin["http://".len..]
+    else if (std.mem.startsWith(u8, origin, "https://"))
+        origin["https://".len..]
+    else
+        return false;
+
+    // Origin must contain authority only (no path, query, or userinfo).
+    if (std.mem.indexOfAny(u8, rest, "/?#@") != null) return false;
+    return isAllowedHost(rest, port);
 }
 
 /// Append a string to an ArrayListUnmanaged with JSON escaping
@@ -1145,14 +1225,19 @@ fn serveJSON(stream: std.net.Stream, json: []const u8) !void {
     try stream.writeAll(json);
 }
 
-fn serve404(stream: std.net.Stream) !void {
-    const response = "HTTP/1.1 404 Not Found\r\n" ++
+fn serveStatus(stream: std.net.Stream, status: []const u8, body: []const u8) !void {
+    var buf: [256]u8 = undefined;
+    const header = std.fmt.bufPrint(&buf, "HTTP/1.1 {s}\r\n" ++
         "Content-Type: text/plain\r\n" ++
-        "Content-Length: 9\r\n" ++
+        "Content-Length: {d}\r\n" ++
         "Connection: close\r\n" ++
-        "\r\n" ++
-        "Not Found";
-    try stream.writeAll(response);
+        "\r\n", .{ status, body.len }) catch return;
+    try stream.writeAll(header);
+    try stream.writeAll(body);
+}
+
+fn serve404(stream: std.net.Stream) !void {
+    try serveStatus(stream, "404 Not Found", "Not Found");
 }
 
 fn setSocketTimeout(stream: std.net.Stream, option: u32, milliseconds: u32) !void {
@@ -1176,6 +1261,49 @@ fn readExact(reader: anytype, buf: []u8) !void {
 fn readHttpHeader(reader: anytype, buf: []u8) ![]const u8 {
     for (0..buf.len) |i| {
         try readExact(reader, buf[i .. i + 1]);
+        if (i >= 3 and std.mem.eql(u8, buf[i - 3 .. i + 1], "\r\n\r\n")) return buf[0 .. i + 1];
+    }
+    return error.HeaderTooLarge;
+}
+
+/// Bounded HTTP header reader for live TCP streams. Enforces a 2-second total
+/// wall deadline (preventing 1-byte-at-a-time Slowloris) and uses MSG_PEEK on
+/// POSIX so normal requests complete in 1–2 syscalls without consuming bytes
+/// past `\r\n\r\n`.
+fn readHttpHeaderFromStream(stream: std.net.Stream, buf: []u8) ![]const u8 {
+    const max_header_ns: u64 = 2 * std.time.ns_per_s;
+    var timer = std.time.Timer.start() catch null;
+
+    if (builtin.os.tag != .windows) {
+        var len: usize = 0;
+        while (len < buf.len) {
+            if (timer) |*t| {
+                if (t.read() > max_header_ns) return error.HeaderTimeout;
+            }
+            const peeked = std.posix.recv(stream.handle, buf[len..], std.posix.MSG.PEEK) catch |err| return err;
+            if (peeked == 0) return error.EndOfStream;
+
+            const search_start = if (len >= 3) len - 3 else 0;
+            const total_peeked = len + peeked;
+            if (std.mem.indexOf(u8, buf[search_start..total_peeked], "\r\n\r\n")) |rel_end| {
+                const header_end = search_start + rel_end + 4;
+                const to_consume = header_end - len;
+                try readExact(stream, buf[len..header_end]);
+                _ = to_consume;
+                return buf[0..header_end];
+            }
+
+            try readExact(stream, buf[len..total_peeked]);
+            len = total_peeked;
+        }
+        return error.HeaderTooLarge;
+    }
+
+    for (0..buf.len) |i| {
+        if (timer) |*t| {
+            if (t.read() > max_header_ns) return error.HeaderTimeout;
+        }
+        try readExact(stream, buf[i .. i + 1]);
         if (i >= 3 and std.mem.eql(u8, buf[i - 3 .. i + 1], "\r\n\r\n")) return buf[0 .. i + 1];
     }
     return error.HeaderTooLarge;
@@ -1317,7 +1445,23 @@ pub fn openBrowser(url: []const u8) !void {
     };
 
     var child = std.process.Child.init(argv, std.heap.page_allocator);
+    child.stdin_behavior = .Ignore;
+    child.stdout_behavior = .Ignore;
+    child.stderr_behavior = .Ignore;
     child.spawn() catch return;
+
+    // Reap asynchronously so the caller doesn't block and the child doesn't
+    // linger as a zombie (POSIX) or leaked process handle (Windows).
+    const reaper = std.Thread.spawn(.{}, reapChildProcess, .{child}) catch {
+        _ = child.wait() catch {};
+        return;
+    };
+    reaper.detach();
+}
+
+fn reapChildProcess(child_val: std.process.Child) void {
+    var child = child_val;
+    _ = child.wait() catch {};
 }
 
 fn shouldSkipBrowserLaunch() bool {
@@ -1866,4 +2010,70 @@ test "concurrent WebSocket writers preserve whole messages" {
     }
     try std.testing.expectEqual(@as(usize, 32), alpha_count);
     try std.testing.expectEqual(@as(usize, 32), bravo_count);
+}
+
+test "Host and Origin validation blocks CSWSH and DNS rebinding" {
+    try std.testing.expect(isAllowedHost("127.0.0.1:8420", 8420));
+    try std.testing.expect(isAllowedHost("localhost:8420", 8420));
+    try std.testing.expect(isAllowedHost("[::1]:8420", 8420));
+    try std.testing.expect(isAllowedHost("localhost", 8420));
+    try std.testing.expect(!isAllowedHost("127.0.0.1:9999", 8420));
+    try std.testing.expect(!isAllowedHost("evil.com:8420", 8420));
+    try std.testing.expect(!isAllowedHost("127.0.0.1.evil.com:8420", 8420));
+    try std.testing.expect(!isAllowedHost("", 8420));
+
+    try std.testing.expect(isAllowedOrigin("http://127.0.0.1:8420", 8420));
+    try std.testing.expect(isAllowedOrigin("http://localhost:8420", 8420));
+    try std.testing.expect(isAllowedOrigin("http://[::1]:8420", 8420));
+    try std.testing.expect(!isAllowedOrigin("https://evil.com", 8420));
+    try std.testing.expect(!isAllowedOrigin("http://127.0.0.1:9999", 8420));
+    try std.testing.expect(!isAllowedOrigin("null", 8420));
+    try std.testing.expect(!isAllowedOrigin("http://localhost:8420/evil", 8420));
+    try std.testing.expect(!isAllowedOrigin("http://localhost:8420@evil.com", 8420));
+}
+
+test "getInitMessage does not expose Jakefile variables" {
+    var server = WebUIServer.init(std.testing.allocator, 8420);
+    defer server.deinit();
+
+    const vars = [_]parser.Variable{
+        .{ .name = "SECRET_TOKEN", .value = "super-secret-123", .line = 1 },
+    };
+    server.setJakefileData(&.{}, &vars);
+
+    const msg = try server.getInitMessage();
+    try std.testing.expect(std.mem.indexOf(u8, msg, "SECRET_TOKEN") == null);
+    try std.testing.expect(std.mem.indexOf(u8, msg, "super-secret-123") == null);
+    try std.testing.expect(std.mem.indexOf(u8, msg, "\"variables\":{}") != null);
+}
+
+test "WebUIServer rejects cross-origin WebSocket upgrades with 403" {
+    var server = WebUIServer.init(std.testing.allocator, 0);
+    defer server.deinit();
+    try server.start();
+    try std.testing.expect(server.port != 0);
+
+    const accept_thread = try std.Thread.spawn(.{}, struct {
+        fn run(s: *WebUIServer) void {
+            s.acceptOne() catch {};
+        }
+    }.run, .{&server});
+    defer accept_thread.join();
+
+    const client = try std.net.tcpConnectToAddress(server.server.?.listen_address);
+    defer client.close();
+
+    var req_buf: [512]u8 = undefined;
+    const req = try std.fmt.bufPrint(&req_buf, "GET /ws HTTP/1.1\r\n" ++
+        "Host: 127.0.0.1:{d}\r\n" ++
+        "Origin: https://evil.example\r\n" ++
+        "Upgrade: websocket\r\n" ++
+        "Connection: Upgrade\r\n" ++
+        "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n" ++
+        "Sec-WebSocket-Version: 13\r\n\r\n", .{server.port});
+    try client.writeAll(req);
+
+    var resp_buf: [256]u8 = undefined;
+    const n = try client.read(&resp_buf);
+    try std.testing.expect(std.mem.startsWith(u8, resp_buf[0..n], "HTTP/1.1 403 Forbidden"));
 }

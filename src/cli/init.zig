@@ -39,7 +39,86 @@ pub const Options = struct {
     force: bool = false,
     path: ?[]const u8 = null,
     yes: bool = false,
+    help: bool = false,
 };
+
+pub const ParseError = union(enum) {
+    unknown_template: []const u8,
+    missing_template_value,
+    missing_path_value,
+    unknown_option: []const u8,
+    unexpected_argument: []const u8,
+};
+
+pub const ParseResult = union(enum) {
+    ok: Options,
+    err: ParseError,
+};
+
+pub fn parseTemplate(value: []const u8) ?Template {
+    if (std.mem.eql(u8, value, "blank")) return .blank;
+    if (std.mem.eql(u8, value, "starter")) return .starter;
+    if (std.mem.eql(u8, value, "node")) return .node;
+    if (std.mem.eql(u8, value, "go")) return .go;
+    if (std.mem.eql(u8, value, "rust")) return .rust;
+    if (std.mem.eql(u8, value, "python")) return .python;
+    if (std.mem.eql(u8, value, "zig")) return .zig_lang;
+    return null;
+}
+
+/// Parse arguments passed after `jake init`. Supports both space-separated
+/// (`-t starter`, `--template starter`, `-p build.jake`) and `=` forms
+/// (`--template=starter`, `-t=starter`, `--path=build.jake`).
+pub fn parseArgs(args: []const []const u8) ParseResult {
+    var options = Options{};
+    var i: usize = 0;
+    while (i < args.len) : (i += 1) {
+        const arg = args[i];
+        if (std.mem.eql(u8, arg, "-f") or std.mem.eql(u8, arg, "--force")) {
+            options.force = true;
+        } else if (std.mem.eql(u8, arg, "-y") or std.mem.eql(u8, arg, "--yes")) {
+            options.yes = true;
+        } else if (std.mem.eql(u8, arg, "-h") or std.mem.eql(u8, arg, "--help")) {
+            options.help = true;
+            return .{ .ok = options };
+        } else if (std.mem.eql(u8, arg, "-t") or std.mem.eql(u8, arg, "--template")) {
+            if (i + 1 >= args.len) return .{ .err = .missing_template_value };
+            i += 1;
+            const value = args[i];
+            options.template = parseTemplate(value) orelse return .{ .err = .{ .unknown_template = value } };
+        } else if (std.mem.startsWith(u8, arg, "--template=")) {
+            const value = arg["--template=".len..];
+            if (value.len == 0) return .{ .err = .missing_template_value };
+            options.template = parseTemplate(value) orelse return .{ .err = .{ .unknown_template = value } };
+        } else if (std.mem.startsWith(u8, arg, "-t=")) {
+            const value = arg["-t=".len..];
+            if (value.len == 0) return .{ .err = .missing_template_value };
+            options.template = parseTemplate(value) orelse return .{ .err = .{ .unknown_template = value } };
+        } else if (std.mem.startsWith(u8, arg, "-t") and arg.len > 2) {
+            const value = arg[2..];
+            options.template = parseTemplate(value) orelse return .{ .err = .{ .unknown_template = value } };
+        } else if (std.mem.eql(u8, arg, "-p") or std.mem.eql(u8, arg, "--path")) {
+            if (i + 1 >= args.len or args[i + 1].len == 0) return .{ .err = .missing_path_value };
+            i += 1;
+            options.path = args[i];
+        } else if (std.mem.startsWith(u8, arg, "--path=")) {
+            const value = arg["--path=".len..];
+            if (value.len == 0) return .{ .err = .missing_path_value };
+            options.path = value;
+        } else if (std.mem.startsWith(u8, arg, "-p=")) {
+            const value = arg["-p=".len..];
+            if (value.len == 0) return .{ .err = .missing_path_value };
+            options.path = value;
+        } else if (std.mem.startsWith(u8, arg, "-p") and arg.len > 2) {
+            options.path = arg[2..];
+        } else if (arg.len > 0 and arg[0] == '-') {
+            return .{ .err = .{ .unknown_option = arg } };
+        } else {
+            return .{ .err = .{ .unexpected_argument = arg } };
+        }
+    }
+    return .{ .ok = options };
+}
 
 const starter_template = @embedFile("templates/starter.jake");
 const blank_template = @embedFile("templates/blank.jake");
@@ -202,6 +281,70 @@ test "Template enum values" {
     try std.testing.expectEqual(@as(usize, 4), @intFromEnum(Template.rust));
     try std.testing.expectEqual(@as(usize, 5), @intFromEnum(Template.python));
     try std.testing.expectEqual(@as(usize, 6), @intFromEnum(Template.zig_lang));
+}
+
+test "parseArgs supports space-separated and equals forms for template and path" {
+    const space_res = parseArgs(&.{ "-t", "node", "-p", "custom.jake", "--force" });
+    switch (space_res) {
+        .ok => |opts| {
+            try std.testing.expectEqual(Template.node, opts.template.?);
+            try std.testing.expectEqualStrings("custom.jake", opts.path.?);
+            try std.testing.expect(opts.force);
+        },
+        .err => return error.TestUnexpectedResult,
+    }
+
+    const long_space = parseArgs(&.{ "--template", "zig", "--path", "sub/Jakefile" });
+    switch (long_space) {
+        .ok => |opts| {
+            try std.testing.expectEqual(Template.zig_lang, opts.template.?);
+            try std.testing.expectEqualStrings("sub/Jakefile", opts.path.?);
+        },
+        .err => return error.TestUnexpectedResult,
+    }
+
+    const eq_res = parseArgs(&.{ "--template=rust", "--path=build.jake", "-t=blank", "-p=out.jake" });
+    switch (eq_res) {
+        .ok => |opts| {
+            try std.testing.expectEqual(Template.blank, opts.template.?);
+            try std.testing.expectEqualStrings("out.jake", opts.path.?);
+        },
+        .err => return error.TestUnexpectedResult,
+    }
+
+    const attached = parseArgs(&.{ "-tgo", "-pbuild.jake" });
+    switch (attached) {
+        .ok => |opts| {
+            try std.testing.expectEqual(Template.go, opts.template.?);
+            try std.testing.expectEqualStrings("build.jake", opts.path.?);
+        },
+        .err => return error.TestUnexpectedResult,
+    }
+}
+
+test "parseArgs rejects malformed and missing values" {
+    switch (parseArgs(&.{"--pathfoo"})) {
+        .err => |e| switch (e) {
+            .unknown_option => |opt| try std.testing.expectEqualStrings("--pathfoo", opt),
+            else => return error.TestUnexpectedResult,
+        },
+        .ok => return error.TestUnexpectedResult,
+    }
+    switch (parseArgs(&.{"-t"})) {
+        .err => |e| try std.testing.expect(e == .missing_template_value),
+        .ok => return error.TestUnexpectedResult,
+    }
+    switch (parseArgs(&.{"--path"})) {
+        .err => |e| try std.testing.expect(e == .missing_path_value),
+        .ok => return error.TestUnexpectedResult,
+    }
+    switch (parseArgs(&.{ "-t", "bogus" })) {
+        .err => |e| switch (e) {
+            .unknown_template => |t| try std.testing.expectEqualStrings("bogus", t),
+            else => return error.TestUnexpectedResult,
+        },
+        .ok => return error.TestUnexpectedResult,
+    }
 }
 
 test "ProjectType enum values" {

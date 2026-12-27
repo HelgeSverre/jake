@@ -66,6 +66,7 @@ pub fn formatFile(
     defer allocator.free(source);
 
     const result = try format(allocator, source);
+    errdefer allocator.free(result.output);
 
     if (!check_only and result.changed) {
         std.fs.cwd().writeFile(.{ .sub_path = path, .data = result.output }) catch {
@@ -78,6 +79,91 @@ pub fn formatFile(
 
 const Out = std.ArrayListUnmanaged(u8);
 
+/// Precomputed line index for linear-time comment anchoring and blank-line checks.
+const RenderIndex = struct {
+    element_lines: []usize,
+    blank_lines: []bool,
+
+    fn init(allocator: std.mem.Allocator, jakefile: *const Jakefile) FormatError!RenderIndex {
+        const total_elements = (if (jakefile.rooted_line > 0) @as(usize, 1) else 0) +
+            jakefile.imports.len +
+            jakefile.directives.len +
+            jakefile.variables.len +
+            jakefile.global_pre_hooks.len +
+            jakefile.global_post_hooks.len +
+            jakefile.global_on_error_hooks.len +
+            jakefile.recipes.len;
+
+        var lines_list: std.ArrayListUnmanaged(usize) = .empty;
+        errdefer lines_list.deinit(allocator);
+        try lines_list.ensureTotalCapacity(allocator, total_elements);
+
+        if (jakefile.rooted_line > 0) lines_list.appendAssumeCapacity(jakefile.rooted_line);
+        for (jakefile.imports) |item| if (item.line > 0) lines_list.appendAssumeCapacity(item.line);
+        for (jakefile.directives) |item| if (item.line > 0) lines_list.appendAssumeCapacity(item.line);
+        for (jakefile.variables) |item| if (item.line > 0) lines_list.appendAssumeCapacity(item.line);
+        for (jakefile.global_pre_hooks) |item| if (item.line > 0) lines_list.appendAssumeCapacity(item.line);
+        for (jakefile.global_post_hooks) |item| if (item.line > 0) lines_list.appendAssumeCapacity(item.line);
+        for (jakefile.global_on_error_hooks) |item| if (item.line > 0) lines_list.appendAssumeCapacity(item.line);
+        for (jakefile.recipes) |item| if (item.loc.line > 0) lines_list.appendAssumeCapacity(item.loc.line);
+
+        const element_lines = lines_list.toOwnedSlice(allocator) catch return FormatError.OutOfMemory;
+        errdefer allocator.free(element_lines);
+        std.mem.sort(usize, element_lines, {}, std.sort.asc(usize));
+
+        // Only scan source lines when comments exist to anchor.
+        var blank_lines: []bool = &.{};
+        if (jakefile.comments.len > 0) {
+            var line_count: usize = 1;
+            for (jakefile.source) |b| {
+                if (b == '\n') line_count += 1;
+            }
+            blank_lines = allocator.alloc(bool, line_count + 1) catch return FormatError.OutOfMemory;
+            blank_lines[0] = false;
+            var it = std.mem.splitScalar(u8, jakefile.source, '\n');
+            var line_no: usize = 1;
+            while (it.next()) |text| : (line_no += 1) {
+                blank_lines[line_no] = std.mem.trim(u8, text, " \t\r").len == 0;
+            }
+        }
+
+        return .{
+            .element_lines = element_lines,
+            .blank_lines = blank_lines,
+        };
+    }
+
+    fn deinit(self: *RenderIndex, allocator: std.mem.Allocator) void {
+        allocator.free(self.element_lines);
+        if (self.blank_lines.len > 0) allocator.free(self.blank_lines);
+    }
+
+    fn firstElementLine(self: *const RenderIndex) usize {
+        return if (self.element_lines.len > 0) self.element_lines[0] else std.math.maxInt(usize);
+    }
+
+    /// Largest top-level element line strictly less than `line` in O(log N).
+    fn previousElementLine(self: *const RenderIndex, line: usize) usize {
+        var lo: usize = 0;
+        var hi: usize = self.element_lines.len;
+        while (lo < hi) {
+            const mid = lo + (hi - lo) / 2;
+            if (self.element_lines[mid] < line) {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        return if (lo > 0) self.element_lines[lo - 1] else 0;
+    }
+
+    /// True when the source line directly below `line` (1-based) is blank.
+    fn blankLineFollows(self: *const RenderIndex, line: usize) bool {
+        const next = line + 1;
+        return next < self.blank_lines.len and self.blank_lines[next];
+    }
+};
+
 /// Append a blank line, unless the output is empty or already ends with one.
 /// Section separators and comment spacing therefore never stack up.
 fn writeBlankLine(out: *Out, allocator: std.mem.Allocator) FormatError!void {
@@ -86,79 +172,30 @@ fn writeBlankLine(out: *Out, allocator: std.mem.Allocator) FormatError!void {
     try out.append(allocator, '\n');
 }
 
-/// True when the source line directly below `line` (1-based) is blank.
-///
-/// This is how the formatter tells a comment that documents the element below
-/// it (no blank line between them) from a file header or a section separator
-/// (blank line between them, so it documents nothing). Scans from the start of
-/// the source; Jakefiles are small enough that this is not worth an index.
-fn blankLineFollows(source: []const u8, line: usize) bool {
-    var it = std.mem.splitScalar(u8, source, '\n');
-    var n: usize = 0;
-    while (it.next()) |text| {
-        n += 1;
-        if (n == line + 1) return std.mem.trim(u8, text, " \t\r").len == 0;
-    }
-    return false;
-}
-
 /// Emit unconsumed standalone comments in the source range
 /// (`after_line`, `before_line`). `before_line == null` has no upper bound.
-/// Inline comments are rendered with the command, variable, or recipe header
-/// they sit on and are therefore ignored here.
-///
-/// Each comment keeps the blank line the author wrote below it, so a comment
-/// block that directly precedes an element stays attached to it while a file
-/// header or section separator stays detached (jake#29).
 fn drainComments(
     out: *Out,
     allocator: std.mem.Allocator,
     jakefile: *const Jakefile,
+    index: *const RenderIndex,
     consumed: []bool,
     after_line: usize,
     before_line: ?usize,
 ) FormatError!void {
-    for (jakefile.comments, 0..) |comment, index| {
-        if (consumed[index] or comment.kind != .standalone or comment.line <= after_line) continue;
+    if (jakefile.comments.len == 0) return;
+    for (jakefile.comments, 0..) |comment, idx| {
+        if (consumed[idx] or comment.kind != .standalone or comment.line <= after_line) continue;
         if (before_line) |limit| {
             if (comment.line >= limit) continue;
         }
-        try out.appendSlice(allocator, comment.text);
+        try out.appendSlice(allocator, std.mem.trimRight(u8, comment.text, "\r"));
         try out.append(allocator, '\n');
-        consumed[index] = true;
-        if (blankLineFollows(jakefile.source, comment.line)) {
+        consumed[idx] = true;
+        if (index.blankLineFollows(comment.line)) {
             try writeBlankLine(out, allocator);
         }
     }
-}
-
-/// Source line of the first top-level element. Returns `std.math.maxInt(usize)`
-/// for a file with no elements.
-fn firstElementLine(jakefile: *const Jakefile) usize {
-    var first: usize = std.math.maxInt(usize);
-    if (jakefile.rooted_line > 0) first = jakefile.rooted_line;
-    if (jakefile.imports.len > 0 and jakefile.imports[0].line > 0) {
-        first = @min(first, jakefile.imports[0].line);
-    }
-    if (jakefile.directives.len > 0 and jakefile.directives[0].line > 0) {
-        first = @min(first, jakefile.directives[0].line);
-    }
-    if (jakefile.recipes.len > 0 and jakefile.recipes[0].loc.line > 0) {
-        first = @min(first, jakefile.recipes[0].loc.line);
-    }
-    if (jakefile.variables.len > 0 and jakefile.variables[0].line > 0) {
-        first = @min(first, jakefile.variables[0].line);
-    }
-    for (jakefile.global_pre_hooks) |hook| if (hook.line > 0) {
-        first = @min(first, hook.line);
-    };
-    for (jakefile.global_post_hooks) |hook| if (hook.line > 0) {
-        first = @min(first, hook.line);
-    };
-    for (jakefile.global_on_error_hooks) |hook| if (hook.line > 0) {
-        first = @min(first, hook.line);
-    };
-    return first;
 }
 
 /// Emit detached file-leading comment blocks before canonical reordering moves
@@ -168,16 +205,18 @@ fn drainFileHeaderComments(
     out: *Out,
     allocator: std.mem.Allocator,
     jakefile: *const Jakefile,
+    index: *const RenderIndex,
     consumed: []bool,
 ) FormatError!void {
-    const first_line = firstElementLine(jakefile);
+    if (jakefile.comments.len == 0) return;
+    const first_line = index.firstElementLine();
     var header_end: usize = 0;
     for (jakefile.comments) |comment| {
         if (comment.kind != .standalone or comment.line >= first_line) continue;
-        if (blankLineFollows(jakefile.source, comment.line)) header_end = comment.line + 1;
+        if (index.blankLineFollows(comment.line)) header_end = comment.line + 1;
     }
     if (header_end > 0) {
-        try drainComments(out, allocator, jakefile, consumed, 0, header_end);
+        try drainComments(out, allocator, jakefile, index, consumed, 0, header_end);
     }
 }
 
@@ -193,36 +232,6 @@ fn hasUnconsumedCommentInRange(
     return false;
 }
 
-/// Source line of the nearest top-level element before `line`. Restricting a
-/// comment drain to this range lets the formatter reorder element categories
-/// without stealing comments from an element that appeared earlier in source.
-fn previousElementLine(jakefile: *const Jakefile, line: usize) usize {
-    var previous: usize = 0;
-    if (jakefile.rooted_line > 0 and jakefile.rooted_line < line) previous = jakefile.rooted_line;
-    for (jakefile.imports) |item| if (item.line > previous and item.line < line) {
-        previous = item.line;
-    };
-    for (jakefile.directives) |item| if (item.line > previous and item.line < line) {
-        previous = item.line;
-    };
-    for (jakefile.variables) |item| if (item.line > previous and item.line < line) {
-        previous = item.line;
-    };
-    for (jakefile.global_pre_hooks) |item| if (item.line > previous and item.line < line) {
-        previous = item.line;
-    };
-    for (jakefile.global_post_hooks) |item| if (item.line > previous and item.line < line) {
-        previous = item.line;
-    };
-    for (jakefile.global_on_error_hooks) |item| if (item.line > previous and item.line < line) {
-        previous = item.line;
-    };
-    for (jakefile.recipes) |item| if (item.loc.line > previous and item.loc.line < line) {
-        previous = item.loc.line;
-    };
-    return previous;
-}
-
 /// Render Jakefile AST to formatted source
 fn render(allocator: std.mem.Allocator, jakefile: *const Jakefile) FormatError![]const u8 {
     var out: Out = .empty;
@@ -230,11 +239,14 @@ fn render(allocator: std.mem.Allocator, jakefile: *const Jakefile) FormatError![
 
     const writer = out.writer(allocator);
 
+    var index = try RenderIndex.init(allocator, jakefile);
+    defer index.deinit(allocator);
+
     const consumed_comments = try allocator.alloc(bool, jakefile.comments.len);
     defer allocator.free(consumed_comments);
     @memset(consumed_comments, false);
 
-    try drainFileHeaderComments(&out, allocator, jakefile, consumed_comments);
+    try drainFileHeaderComments(&out, allocator, jakefile, &index, consumed_comments);
 
     // `@rooted` is a module-level flag, so the parser records a bool rather
     // than a Directive node and the formatter used to drop it silently. It
@@ -242,7 +254,7 @@ fn render(allocator: std.mem.Allocator, jakefile: *const Jakefile) FormatError![
     // keeps a comment attached even when `@rooted` was originally lower down.
     if (jakefile.rooted) {
         if (jakefile.rooted_line > 0) {
-            try drainComments(&out, allocator, jakefile, consumed_comments, previousElementLine(jakefile, jakefile.rooted_line), jakefile.rooted_line);
+            try drainComments(&out, allocator, jakefile, &index, consumed_comments, index.previousElementLine(jakefile.rooted_line), jakefile.rooted_line);
         }
         try writer.writeAll("@rooted\n");
         try writeBlankLine(&out, allocator);
@@ -250,7 +262,7 @@ fn render(allocator: std.mem.Allocator, jakefile: *const Jakefile) FormatError![
 
     // Render imports first, each preceded by the comments written above it.
     for (jakefile.imports) |import_dir| {
-        try drainComments(&out, allocator, jakefile, consumed_comments, previousElementLine(jakefile, import_dir.line), import_dir.line);
+        try drainComments(&out, allocator, jakefile, &index, consumed_comments, index.previousElementLine(import_dir.line), import_dir.line);
         try renderImport(writer, &import_dir);
     }
 
@@ -265,14 +277,14 @@ fn render(allocator: std.mem.Allocator, jakefile: *const Jakefile) FormatError![
                 if (comment.kind == .standalone and comment.line == next_line) break true;
             } else false;
             if (!has_comment) break;
-            try drainComments(&out, allocator, jakefile, consumed_comments, next_line - 1, next_line + 1);
+            try drainComments(&out, allocator, jakefile, &index, consumed_comments, next_line - 1, next_line + 1);
         }
         try writeBlankLine(&out, allocator);
     }
 
     // Render global directives (@dotenv, @require, @export)
     for (jakefile.directives) |directive| {
-        try drainComments(&out, allocator, jakefile, consumed_comments, previousElementLine(jakefile, directive.line), directive.line);
+        try drainComments(&out, allocator, jakefile, &index, consumed_comments, index.previousElementLine(directive.line), directive.line);
         try renderDirective(writer, &directive);
     }
 
@@ -285,13 +297,13 @@ fn render(allocator: std.mem.Allocator, jakefile: *const Jakefile) FormatError![
         var group_start: usize = 0;
         while (group_start < jakefile.variables.len) {
             const first_variable = jakefile.variables[group_start];
-            const after_line = previousElementLine(jakefile, first_variable.line);
-            try drainComments(&out, allocator, jakefile, consumed_comments, after_line, first_variable.line);
+            const after_line = index.previousElementLine(first_variable.line);
+            try drainComments(&out, allocator, jakefile, &index, consumed_comments, after_line, first_variable.line);
 
             var group_end = group_start + 1;
             while (group_end < jakefile.variables.len) : (group_end += 1) {
                 const next_variable = jakefile.variables[group_end];
-                const next_after_line = previousElementLine(jakefile, next_variable.line);
+                const next_after_line = index.previousElementLine(next_variable.line);
                 if (hasUnconsumedCommentInRange(jakefile, consumed_comments, next_after_line, next_variable.line)) break;
             }
             try renderVariables(writer, jakefile.variables[group_start..group_end]);
@@ -302,15 +314,15 @@ fn render(allocator: std.mem.Allocator, jakefile: *const Jakefile) FormatError![
 
     // Render global hooks
     for (jakefile.global_pre_hooks) |hook| {
-        try drainComments(&out, allocator, jakefile, consumed_comments, previousElementLine(jakefile, hook.line), hook.line);
+        try drainComments(&out, allocator, jakefile, &index, consumed_comments, index.previousElementLine(hook.line), hook.line);
         try renderGlobalHook(writer, &hook, "pre");
     }
     for (jakefile.global_post_hooks) |hook| {
-        try drainComments(&out, allocator, jakefile, consumed_comments, previousElementLine(jakefile, hook.line), hook.line);
+        try drainComments(&out, allocator, jakefile, &index, consumed_comments, index.previousElementLine(hook.line), hook.line);
         try renderGlobalHook(writer, &hook, "post");
     }
     for (jakefile.global_on_error_hooks) |hook| {
-        try drainComments(&out, allocator, jakefile, consumed_comments, previousElementLine(jakefile, hook.line), hook.line);
+        try drainComments(&out, allocator, jakefile, &index, consumed_comments, index.previousElementLine(hook.line), hook.line);
         try renderGlobalHook(writer, &hook, "on_error");
     }
 
@@ -325,8 +337,8 @@ fn render(allocator: std.mem.Allocator, jakefile: *const Jakefile) FormatError![
         // the bound is strictly-less-than. (loc.line == 0 means unset — e.g. a
         // hand-built recipe in a test — so fall back to draining.)
         const bound: ?usize = if (recipe.loc.line == 0) null else recipe.loc.line;
-        const after_line = if (bound) |line| previousElementLine(jakefile, line) else 0;
-        try drainComments(&out, allocator, jakefile, consumed_comments, after_line, bound);
+        const after_line = if (bound) |line| index.previousElementLine(line) else 0;
+        try drainComments(&out, allocator, jakefile, &index, consumed_comments, after_line, bound);
 
         try renderRecipe(writer, &recipe);
     }
@@ -342,7 +354,7 @@ fn render(allocator: std.mem.Allocator, jakefile: *const Jakefile) FormatError![
     }
     if (has_trailing) {
         try writeBlankLine(&out, allocator);
-        try drainComments(&out, allocator, jakefile, consumed_comments, 0, null);
+        try drainComments(&out, allocator, jakefile, &index, consumed_comments, 0, null);
     }
 
     // Exactly one final newline, and no trailing blank line.
@@ -392,12 +404,27 @@ fn canWrapRawString(value: []const u8, quote: u8) bool {
 
 fn writeQuotedString(writer: anytype, value: []const u8) !void {
     // Parser string values retain their original escape bytes. Preserve them
-    // verbatim so formatting does not reinterpret `\\n`, tabs, or backslashes.
-    const quote: u8 = if (canWrapRawString(value, '"')) '"' else '\'';
-    std.debug.assert(canWrapRawString(value, quote));
-    try writer.writeByte(quote);
-    try writer.writeAll(value);
-    try writer.writeByte(quote);
+    // verbatim when a clean quote delimiter exists; otherwise escape `"` so
+    // hand-built ASTs never panic.
+    if (canWrapRawString(value, '"')) {
+        try writer.writeByte('"');
+        try writer.writeAll(value);
+        try writer.writeByte('"');
+    } else if (canWrapRawString(value, '\'')) {
+        try writer.writeByte('\'');
+        try writer.writeAll(value);
+        try writer.writeByte('\'');
+    } else {
+        try writer.writeByte('"');
+        for (value) |c| {
+            if (c == '"') {
+                try writer.writeAll("\\\"");
+            } else {
+                try writer.writeByte(c);
+            }
+        }
+        try writer.writeByte('"');
+    }
 }
 
 fn trimDirectiveKeyword(line: []const u8, keyword: []const u8) []const u8 {
@@ -462,10 +489,18 @@ fn renderGlobalHook(writer: anytype, hook: *const Hook, kind: []const u8) !void 
 fn renderRecipe(writer: anytype, recipe: *const Recipe) !void {
     // Recipe metadata directives (before recipe header)
     if (recipe.group) |group| {
-        try writer.print("@group {s}\n", .{group});
+        try writer.writeAll("@group ");
+        if (std.mem.indexOfAny(u8, group, " \t\"'") != null) {
+            try writeQuotedString(writer, group);
+        } else {
+            try writer.writeAll(group);
+        }
+        try writer.writeByte('\n');
     }
     if (recipe.description) |desc| {
-        try writer.print("@desc \"{s}\"\n", .{desc});
+        try writer.writeAll("@desc ");
+        try writeQuotedString(writer, desc);
+        try writer.writeByte('\n');
     }
     for (recipe.aliases) |alias| {
         try writer.print("@alias {s}\n", .{alias});
@@ -497,7 +532,8 @@ fn renderRecipe(writer: anytype, recipe: *const Recipe) !void {
     for (recipe.needs) |need| {
         try writer.print("@needs {s}", .{need.command});
         if (need.hint) |hint| {
-            try writer.print(" \"{s}\"", .{hint});
+            try writer.writeByte(' ');
+            try writeQuotedString(writer, hint);
         }
         if (need.install_task) |task| {
             try writer.print(" -> {s}", .{task});
@@ -524,7 +560,8 @@ fn renderRecipe(writer: anytype, recipe: *const Recipe) !void {
     // Parameters (for task recipes)
     for (recipe.params) |param| {
         if (param.default) |default| {
-            try writer.print(" {s}=\"{s}\"", .{ param.name, default });
+            try writer.print(" {s}=", .{param.name});
+            try writeQuotedString(writer, default);
         } else {
             try writer.print(" {s}", .{param.name});
         }
@@ -538,16 +575,13 @@ fn renderRecipe(writer: anytype, recipe: *const Recipe) !void {
             try writer.writeAll(dep);
         }
         try writer.writeByte(']');
-    } else if (recipe.kind == .simple or recipe.kind == .task) {
-        try writer.writeByte(':');
-    }
-
-    // File dependencies (for file recipes)
-    if (recipe.file_deps.len > 0) {
+    } else if (recipe.file_deps.len > 0) {
         try writer.writeAll(":");
         for (recipe.file_deps) |dep| {
             try writer.print(" {s}", .{dep});
         }
+    } else {
+        try writer.writeByte(':');
     }
 
     try writer.writeByte('\n');
@@ -566,6 +600,9 @@ fn renderRecipe(writer: anytype, recipe: *const Recipe) !void {
     }
     for (recipe.post_hooks) |hook| {
         try writer.print("    @post {s}\n", .{hook.command});
+    }
+    for (recipe.on_error_hooks) |hook| {
+        try writer.print("    @on_error {s}\n", .{hook.command});
     }
 
     // Commands
@@ -663,6 +700,67 @@ test "format simple recipe" {
 
     try std.testing.expect(std.mem.indexOf(u8, result.output, "task build:") != null);
     try std.testing.expect(std.mem.indexOf(u8, result.output, "    echo") != null);
+}
+
+test "format preserves recipe-level on_error hooks" {
+    const allocator = std.testing.allocator;
+    const source =
+        \\task deploy:
+        \\    @pre echo "starting"
+        \\    @post echo "done"
+        \\    @on_error echo "rolling back"
+        \\    ./deploy.sh
+        \\
+    ;
+    const result = try format(allocator, source);
+    defer allocator.free(result.output);
+
+    try std.testing.expect(std.mem.indexOf(u8, result.output, "    @on_error echo \"rolling back\"\n") != null);
+
+    const second = try format(allocator, result.output);
+    defer allocator.free(second.output);
+    try std.testing.expectEqualStrings(result.output, second.output);
+}
+
+test "format preserves colon on zero-dependency file recipe" {
+    const allocator = std.testing.allocator;
+    const source =
+        \\file dist/out.txt:
+        \\    echo "hello" > dist/out.txt
+        \\
+    ;
+    const result = try format(allocator, source);
+    defer allocator.free(result.output);
+
+    try std.testing.expect(std.mem.indexOf(u8, result.output, "file dist/out.txt:\n") != null);
+
+    // Must round-trip cleanly back through parser.
+    const second = try format(allocator, result.output);
+    defer allocator.free(second.output);
+    try std.testing.expectEqualStrings(result.output, second.output);
+}
+
+test "format quotes group with spaces and descriptions with embedded double quotes" {
+    const allocator = std.testing.allocator;
+    const source =
+        \\@group "my group"
+        \\@desc 'Say "hi"'
+        \\@needs foo 'install "foo"'
+        \\task greet msg='say "hi"':
+        \\    echo "{{msg}}"
+        \\
+    ;
+    const result = try format(allocator, source);
+    defer allocator.free(result.output);
+
+    try std.testing.expect(std.mem.indexOf(u8, result.output, "@group \"my group\"\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, result.output, "@desc 'Say \"hi\"'\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, result.output, "@needs foo 'install \"foo\"'\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, result.output, "msg='say \"hi\"'") != null);
+
+    const second = try format(allocator, result.output);
+    defer allocator.free(second.output);
+    try std.testing.expectEqualStrings(result.output, second.output);
 }
 
 test "format line continuation preserves breaks" {

@@ -29,15 +29,16 @@ pub const Version = struct {
             str = str[1..];
         }
 
-        // Check for git describe format: "0.4.0-5-gabcdef"
+        // Handle suffixes:
+        // - git describe commits-ahead format: "0.4.0-5-gabcdef" (optional "-dirty")
+        // - dev/prerelease suffixes: "0.0.0-dev-1234abc", "0.0.0-unknown", "0.5.0-rc.1"
         var commits_ahead: ?u32 = null;
         if (std.mem.indexOf(u8, str, "-")) |dash_pos| {
             const suffix = str[dash_pos + 1 ..];
-            // Check if it's commits-ahead format (number-g...)
             if (std.mem.indexOf(u8, suffix, "-g")) |g_pos| {
                 commits_ahead = std.fmt.parseInt(u32, suffix[0..g_pos], 10) catch null;
-                str = str[0..dash_pos];
             }
+            str = str[0..dash_pos];
         }
 
         var parts = std.mem.splitScalar(u8, str, '.');
@@ -164,17 +165,29 @@ fn getSelfPath(allocator: std.mem.Allocator) ![]const u8 {
 // HTTP Client (uses curl for simplicity and cross-platform support)
 // ============================================================================
 
+fn isValidHttpsUrl(url: []const u8) bool {
+    return std.mem.startsWith(u8, url, "https://") and url.len > "https://".len;
+}
+
 /// Perform an HTTP GET request and return the response body using curl
 fn httpGet(allocator: std.mem.Allocator, url: []const u8) ![]const u8 {
+    if (!isValidHttpsUrl(url)) return error.HttpError;
+
     // Use curl for HTTP requests - reliable and available on all target platforms
     var child = std.process.Child.init(
         &.{
             "curl",
+            "--fail", // Non-zero exit on HTTP >= 400
             "-sSL", // Silent, show errors, follow redirects
+            "--proto",
+            "=https",
+            "--proto-redir",
+            "=https",
             "-H",
             "User-Agent: jake-updater/1.0",
             "-H",
             "Accept: application/vnd.github.v3+json",
+            "--",
             url,
         },
         allocator,
@@ -183,16 +196,21 @@ fn httpGet(allocator: std.mem.Allocator, url: []const u8) ![]const u8 {
     child.stdout_behavior = .Pipe;
 
     _ = child.spawn() catch return error.NetworkError;
+    var waited = false;
+    defer if (!waited) {
+        _ = child.wait() catch {};
+    };
 
     const stdout = child.stdout orelse return error.NetworkError;
     const body = stdout.readToEndAlloc(allocator, 2 * 1024 * 1024) catch return error.NetworkError;
     errdefer allocator.free(body);
 
     const result = child.wait() catch return error.NetworkError;
+    waited = true;
 
-    if (result.Exited != 0) {
-        allocator.free(body);
-        return error.HttpError;
+    switch (result) {
+        .Exited => |code| if (code != 0) return error.HttpError,
+        else => return error.HttpError,
     }
 
     return body;
@@ -205,15 +223,23 @@ fn downloadToFile(
     dest_path: []const u8,
     writer: anytype,
 ) !void {
+    if (!isValidHttpsUrl(url)) return error.HttpError;
+
     writer.writeAll("Downloading... ") catch {};
 
-    // Use curl for downloading - follows redirects, handles HTTPS
+    // Use curl for downloading - fails on HTTP errors, restricts to HTTPS
     var child = std.process.Child.init(
         &.{
             "curl",
+            "--fail",
             "-sSL", // Silent, show errors, follow redirects
+            "--proto",
+            "=https",
+            "--proto-redir",
+            "=https",
             "-o",
             dest_path,
+            "--",
             url,
         },
         allocator,
@@ -224,8 +250,9 @@ fn downloadToFile(
     _ = child.spawn() catch return error.NetworkError;
     const result = child.wait() catch return error.NetworkError;
 
-    if (result.Exited != 0) {
-        return error.HttpError;
+    switch (result) {
+        .Exited => |code| if (code != 0) return error.HttpError,
+        else => return error.HttpError,
     }
 
     writer.writeAll("done\n") catch {};
@@ -291,6 +318,9 @@ fn parseReleaseInfo(allocator: std.mem.Allocator, json_data: []const u8) !Releas
         return error.NoReleaseFound;
     }
 
+    // Parse version before allocating owned copies so failure cannot leak.
+    const version = try Version.parse(tag);
+
     // Build checksum URL
     var checksum_url_buf: [256]u8 = undefined;
     const checksum_url = std.fmt.bufPrint(&checksum_url_buf, "{s}/{s}/checksums.txt", .{
@@ -298,11 +328,17 @@ fn parseReleaseInfo(allocator: std.mem.Allocator, json_data: []const u8) !Releas
         tag,
     }) catch return error.OutOfMemory;
 
+    const owned_tag = allocator.dupe(u8, tag) catch return error.OutOfMemory;
+    errdefer allocator.free(owned_tag);
+    const owned_download_url = allocator.dupe(u8, download_url.?) catch return error.OutOfMemory;
+    errdefer allocator.free(owned_download_url);
+    const owned_checksum_url = allocator.dupe(u8, checksum_url) catch return error.OutOfMemory;
+
     return ReleaseInfo{
-        .tag = allocator.dupe(u8, tag) catch return error.OutOfMemory,
-        .version = try Version.parse(tag),
-        .download_url = allocator.dupe(u8, download_url.?) catch return error.OutOfMemory,
-        .checksum_url = allocator.dupe(u8, checksum_url) catch return error.OutOfMemory,
+        .tag = owned_tag,
+        .version = version,
+        .download_url = owned_download_url,
+        .checksum_url = owned_checksum_url,
         .allocator = allocator,
     };
 }
@@ -371,7 +407,7 @@ fn verifyChecksum(file_path: []const u8, expected_hex: [64]u8) !bool {
         _ = std.fmt.bufPrint(actual_hex[i * 2 ..][0..2], "{x:0>2}", .{byte}) catch return false;
     }
 
-    return std.mem.eql(u8, &actual_hex, &expected_hex);
+    return std.ascii.eqlIgnoreCase(&actual_hex, &expected_hex);
 }
 
 // ============================================================================
@@ -391,16 +427,23 @@ fn replaceBinary(allocator: std.mem.Allocator, new_binary_path: []const u8) !voi
         defer allocator.free(old_path);
         try replaceWindowsBinary(self_path, new_binary_path, old_path);
     } else {
+        // Ensure executable permission BEFORE moving into place so there is no
+        // non-executable window on the installed path.
+        const staged = std.fs.cwd().openFile(new_binary_path, .{ .mode = .read_only }) catch |err| switch (err) {
+            error.AccessDenied => return error.PermissionDenied,
+            else => return error.FileSystemError,
+        };
+        defer staged.close();
+        staged.chmod(0o755) catch |err| switch (err) {
+            error.AccessDenied => return error.PermissionDenied,
+            else => return error.FileSystemError,
+        };
+
         // Unix: Atomic rename works even on running binary
         std.fs.cwd().rename(new_binary_path, self_path) catch |err| {
             if (err == error.AccessDenied) return error.PermissionDenied;
             return error.FileSystemError;
         };
-
-        // Ensure executable permission
-        const file = std.fs.cwd().openFile(self_path, .{ .mode = .read_only }) catch return error.FileSystemError;
-        defer file.close();
-        file.chmod(0o755) catch {};
     }
 }
 
@@ -442,6 +485,10 @@ fn createStagedDownloadPath(allocator: std.mem.Allocator, executable_path: []con
             error.PathAlreadyExists => {
                 allocator.free(path);
                 continue;
+            },
+            error.AccessDenied => {
+                allocator.free(path);
+                return error.PermissionDenied;
             },
             else => {
                 allocator.free(path);
@@ -548,9 +595,10 @@ pub fn run(
             writer.writeAll(color.reset()) catch {};
             writer.writeAll("\n") catch {};
         } else {
-            writer.writeAll(color.muted()) catch {};
-            writer.writeAll("skipped (no checksum available)\n") catch {};
+            writer.writeAll(color.errorRed()) catch {};
+            writer.writeAll("FAILED (checksum unavailable)\n") catch {};
             writer.writeAll(color.reset()) catch {};
+            return error.ChecksumUnavailable;
         }
     }
 
@@ -1076,4 +1124,50 @@ test "parseReleaseInfo handles rate limit JSON response" {
     const result = parseReleaseInfo(std.testing.allocator, rate_limit_json);
     // Missing tag_name, so should fail with InvalidResponse
     try std.testing.expectError(error.InvalidResponse, result);
+}
+
+test "Version.parse handles dev and prerelease suffixes" {
+    const dev = try Version.parse("0.0.0-dev-1234abc");
+    try std.testing.expectEqual(@as(u32, 0), dev.major);
+    try std.testing.expectEqual(@as(u32, 0), dev.minor);
+    try std.testing.expectEqual(@as(u32, 0), dev.patch);
+    try std.testing.expect(dev.commits_ahead == null);
+
+    const unknown = try Version.parse("0.0.0-unknown");
+    try std.testing.expectEqual(@as(u32, 0), unknown.major);
+
+    const rc = try Version.parse("0.5.0-rc.1");
+    try std.testing.expectEqual(@as(u32, 0), rc.major);
+    try std.testing.expectEqual(@as(u32, 5), rc.minor);
+    try std.testing.expectEqual(@as(u32, 0), rc.patch);
+}
+
+test "isValidHttpsUrl rejects non-https and flag-like URLs" {
+    try std.testing.expect(isValidHttpsUrl("https://github.com/HelgeSverre/jake/releases"));
+    try std.testing.expect(!isValidHttpsUrl("http://github.com/HelgeSverre/jake/releases"));
+    try std.testing.expect(!isValidHttpsUrl("file:///etc/passwd"));
+    try std.testing.expect(!isValidHttpsUrl("--output=/tmp/pwn"));
+    try std.testing.expect(!isValidHttpsUrl("https://"));
+}
+
+test "parseReleaseInfo does not leak on invalid version tag" {
+    const artifact = comptime getArtifactName() catch "jake-linux-x86_64";
+    const json = std.fmt.comptimePrint(
+        \\{{"tag_name": "not-a-version", "assets": [
+        \\  {{"name": "{s}", "browser_download_url": "https://example.com/jake"}}
+        \\]}}
+    , .{artifact});
+    try std.testing.expectError(error.VersionParseError, parseReleaseInfo(std.testing.allocator, json));
+}
+
+test "verifyChecksum matches uppercase hex hashes" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(.{ .sub_path = "upper", .data = "hello world" });
+
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const tmp_path = try tmp.dir.realpath("upper", &path_buf);
+
+    const upper_checksum = "B94D27B9934D3E08A52E52D7DA7DABFAC484EFE37A5380EE9088F7ACE2EFCDE9".*;
+    try std.testing.expect(try verifyChecksum(tmp_path, upper_checksum));
 }

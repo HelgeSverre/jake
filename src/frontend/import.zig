@@ -57,6 +57,7 @@ pub fn lastFailedImport() ?[]const u8 {
 pub const ImportAllocations = struct {
     sources: []const []const u8,
     names: []const []const u8,
+    imported_files: []const []const u8 = &.{},
     allocator: std.mem.Allocator,
 
     pub fn deinit(self: *ImportAllocations) void {
@@ -68,6 +69,12 @@ pub const ImportAllocations = struct {
             self.allocator.free(name);
         }
         self.allocator.free(self.names);
+        for (self.imported_files) |path| {
+            self.allocator.free(path);
+        }
+        if (self.imported_files.len > 0) {
+            self.allocator.free(self.imported_files);
+        }
     }
 };
 
@@ -86,6 +93,8 @@ pub const ImportResolver = struct {
     loaded_sources: std.ArrayListUnmanaged([]const u8),
     /// Prefixed names that have been allocated (need to outlive resolver)
     allocated_names: std.ArrayListUnmanaged([]const u8),
+    /// Canonical paths of all resolved imported files (used by watch mode without re-parsing)
+    visited_files: std.ArrayListUnmanaged([]const u8),
     /// Old slices that were replaced during merging (to be freed)
     replaced_slices: struct {
         variables: std.ArrayListUnmanaged([]const Variable),
@@ -108,6 +117,7 @@ pub const ImportResolver = struct {
             .hook_cache = .{},
             .loaded_sources = .{},
             .allocated_names = .{},
+            .visited_files = .{},
             .replaced_slices = .{
                 .variables = .{},
                 .recipes = .{},
@@ -210,6 +220,11 @@ pub const ImportResolver = struct {
             self.allocator.free(name);
         }
         self.allocated_names.deinit(self.allocator);
+
+        for (self.visited_files.items) |path| {
+            self.allocator.free(path);
+        }
+        self.visited_files.deinit(self.allocator);
     }
 
     /// Extract allocations that must persist after the resolver is deinitialized.
@@ -223,10 +238,27 @@ pub const ImportResolver = struct {
             self.loaded_sources = std.ArrayListUnmanaged([]const u8).fromOwnedSlice(sources);
             return ImportError.OutOfMemory;
         };
+        const imported_files = self.visited_files.toOwnedSlice(self.allocator) catch {
+            self.loaded_sources = std.ArrayListUnmanaged([]const u8).fromOwnedSlice(sources);
+            self.allocated_names = std.ArrayListUnmanaged([]const u8).fromOwnedSlice(names);
+            return ImportError.OutOfMemory;
+        };
         return ImportAllocations{
             .sources = sources,
             .names = names,
+            .imported_files = imported_files,
             .allocator = self.allocator,
+        };
+    }
+
+    fn recordVisitedFile(self: *ImportResolver, resolved_path: []const u8) ImportError!void {
+        for (self.visited_files.items) |existing| {
+            if (std.mem.eql(u8, existing, resolved_path)) return;
+        }
+        const duped = self.allocator.dupe(u8, resolved_path) catch return ImportError.OutOfMemory;
+        self.visited_files.append(self.allocator, duped) catch {
+            self.allocator.free(duped);
+            return ImportError.OutOfMemory;
         };
     }
 
@@ -292,6 +324,7 @@ pub const ImportResolver = struct {
         };
 
         // Load and parse the imported file
+        const prev_sources_len = self.loaded_sources.items.len;
         var imported = self.loadAndParse(resolved_path) catch |err| {
             recordFailedImport(import_directive.path);
             return err;
@@ -321,12 +354,20 @@ pub const ImportResolver = struct {
         if (self.resolved_cache.contains(cache_key)) {
             imported.deinit(self.allocator);
             imported_active = false;
+            // Release the unused source buffer that loadAndParse just appended.
+            if (self.loaded_sources.items.len == prev_sources_len + 1) {
+                if (self.loaded_sources.pop()) |unused_source| {
+                    self.allocator.free(unused_source);
+                }
+            }
             if (self.import_stack.fetchRemove(resolved_path)) |entry| {
                 self.allocator.free(entry.key);
             }
             stack_active = false;
             return;
         }
+
+        try self.recordVisitedFile(resolved_path);
 
         // Get the directory of the imported file for resolving its imports
         const import_base = std.fs.path.dirname(resolved_path) orelse ".";
@@ -368,18 +409,15 @@ pub const ImportResolver = struct {
         ) catch return ImportError.OutOfMemory;
     }
 
-    /// Resolve a potentially relative path to an absolute path
+    /// Resolve a potentially relative path to a canonical absolute path
     fn resolvePath(self: *ImportResolver, path: []const u8, base_path: []const u8) ImportError![]const u8 {
-        // If path is absolute, use it directly
-        if (std.fs.path.isAbsolute(path)) {
-            return self.allocator.dupe(u8, path) catch return ImportError.OutOfMemory;
-        }
-
-        // Otherwise, join with base_path
-        const joined = std.fs.path.join(self.allocator, &[_][]const u8{ base_path, path }) catch return ImportError.OutOfMemory;
+        const joined = if (std.fs.path.isAbsolute(path))
+            self.allocator.dupe(u8, path) catch return ImportError.OutOfMemory
+        else
+            std.fs.path.join(self.allocator, &[_][]const u8{ base_path, path }) catch return ImportError.OutOfMemory;
         errdefer self.allocator.free(joined);
 
-        // Resolve to real path (handles .., symlinks, etc.)
+        // Resolve to canonical real path (handles .., symlinks like /tmp -> /private/tmp, etc.)
         const real_path = std.fs.cwd().realpathAlloc(self.allocator, joined) catch |err| {
             return switch (err) {
                 error.FileNotFound => ImportError.FileNotFound,

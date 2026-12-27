@@ -1,4 +1,5 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const jake = @import("jake");
 const compat = jake.compat;
 const build_options = @import("build_options");
@@ -34,9 +35,14 @@ pub fn main() !void {
     // orphaning them (see runtime/signals.zig).
     signals.install();
 
-    var gpa = std.heap.DebugAllocator(.{}){};
-    defer _ = gpa.deinit();
-    const allocator = gpa.allocator();
+    // Use DebugAllocator with leak checking in Debug builds and fast
+    // thread-safe smp_allocator in Release builds.
+    var debug_allocator: if (builtin.mode == .Debug) std.heap.DebugAllocator(.{}) else void =
+        if (builtin.mode == .Debug) .{} else {};
+    defer if (builtin.mode == .Debug) {
+        _ = debug_allocator.deinit();
+    };
+    const allocator = if (builtin.mode == .Debug) debug_allocator.allocator() else std.heap.smp_allocator;
 
     const raw_args = try std.process.argsAlloc(allocator);
     defer std.process.argsFree(allocator, raw_args);
@@ -590,6 +596,10 @@ fn handleUpgrade(allocator: std.mem.Allocator, args: []const []const u8) !void {
                 stderr.writeAll(args_mod.ansi.err_prefix ++ "Checksum verification failed\n") catch {};
                 stderr.writeAll("Use --no-verify to skip (not recommended)\n") catch {};
             },
+            error.ChecksumUnavailable => {
+                stderr.writeAll(args_mod.ansi.err_prefix ++ "Checksum unavailable — refusing to install unverified binary\n") catch {};
+                stderr.writeAll("Use --no-verify to skip (not recommended)\n") catch {};
+            },
             error.PermissionDenied => {
                 stderr.writeAll(args_mod.ansi.err_prefix ++ "Permission denied - try running with elevated privileges\n") catch {};
             },
@@ -629,68 +639,44 @@ fn printUpgradeHelp() void {
 
 /// Handle the `jake init` subcommand
 fn handleInit(allocator: std.mem.Allocator, args: []const []const u8) !void {
-    var options = init.Options{};
+    const stderr = compat.getStdErr();
+    const options = switch (init.parseArgs(args)) {
+        .ok => |opts| opts,
+        .err => |parse_err| {
+            switch (parse_err) {
+                .unknown_template => |value| {
+                    stderr.writeAll(args_mod.ansi.err_prefix ++ "Unknown template: ") catch {};
+                    stderr.writeAll(value) catch {};
+                    stderr.writeAll("\nAvailable templates: starter, blank, node, go, rust, python, zig\n") catch {};
+                },
+                .missing_template_value => {
+                    stderr.writeAll(args_mod.ansi.err_prefix ++ "Missing value for --template\n") catch {};
+                },
+                .missing_path_value => {
+                    stderr.writeAll(args_mod.ansi.err_prefix ++ "Missing value for --path\n") catch {};
+                },
+                .unknown_option => |opt| {
+                    stderr.writeAll(args_mod.ansi.err_prefix ++ "Unknown option: ") catch {};
+                    stderr.writeAll(opt) catch {};
+                    stderr.writeAll("\n") catch {};
+                },
+                .unexpected_argument => |arg| {
+                    stderr.writeAll(args_mod.ansi.err_prefix ++ "Unexpected argument: ") catch {};
+                    stderr.writeAll(arg) catch {};
+                    stderr.writeAll("\n") catch {};
+                },
+            }
+            printInitHelp();
+            std.process.exit(1);
+        },
+    };
 
-    for (args) |arg| {
-        if (std.mem.eql(u8, arg, "-f") or std.mem.eql(u8, arg, "--force")) {
-            options.force = true;
-        } else if ((std.mem.startsWith(u8, arg, "-t") or std.mem.startsWith(u8, arg, "--template"))) {
-            const value = if (std.mem.startsWith(u8, arg, "-t")) arg[2..] else std.mem.trimLeft(u8, arg[10..], " =");
-            if (std.mem.eql(u8, value, "blank")) {
-                options.template = .blank;
-            } else if (std.mem.eql(u8, value, "starter")) {
-                options.template = .starter;
-            } else if (std.mem.eql(u8, value, "node")) {
-                options.template = .node;
-            } else if (std.mem.eql(u8, value, "go")) {
-                options.template = .go;
-            } else if (std.mem.eql(u8, value, "rust")) {
-                options.template = .rust;
-            } else if (std.mem.eql(u8, value, "python")) {
-                options.template = .python;
-            } else if (std.mem.eql(u8, value, "zig")) {
-                options.template = .zig_lang;
-            } else {
-                const stderr = compat.getStdErr();
-                stderr.writeAll(args_mod.ansi.err_prefix ++ "Unknown template: ") catch {};
-                stderr.writeAll(value) catch {};
-                stderr.writeAll("\nAvailable templates: starter, blank, node, go, rust, python, zig\n") catch {};
-                printInitHelp();
-                std.process.exit(1);
-            }
-        } else if (std.mem.startsWith(u8, arg, "-p") or std.mem.startsWith(u8, arg, "--path")) {
-            const value = if (std.mem.startsWith(u8, arg, "-p")) arg[2..] else std.mem.trimLeft(u8, arg[6..], " =");
-            if (value.len == 0) {
-                const stderr = compat.getStdErr();
-                stderr.writeAll(args_mod.ansi.err_prefix ++ "Missing value for --path\n") catch {};
-                printInitHelp();
-                std.process.exit(1);
-            }
-            options.path = value;
-        } else if (std.mem.eql(u8, arg, "-y") or std.mem.eql(u8, arg, "--yes")) {
-            options.yes = true;
-        } else if (std.mem.eql(u8, arg, "-h") or std.mem.eql(u8, arg, "--help")) {
-            printInitHelp();
-            return;
-        } else if (arg.len > 0 and arg[0] == '-') {
-            const stderr = compat.getStdErr();
-            stderr.writeAll(args_mod.ansi.err_prefix ++ "Unknown option: ") catch {};
-            stderr.writeAll(arg) catch {};
-            stderr.writeAll("\n") catch {};
-            printInitHelp();
-            std.process.exit(1);
-        } else {
-            const stderr = compat.getStdErr();
-            stderr.writeAll(args_mod.ansi.err_prefix ++ "Unexpected argument: ") catch {};
-            stderr.writeAll(arg) catch {};
-            stderr.writeAll("\n") catch {};
-            printInitHelp();
-            std.process.exit(1);
-        }
+    if (options.help) {
+        printInitHelp();
+        return;
     }
 
     const stdout_writer = FileWriter{ .file = compat.getStdOut() };
-    const stderr = compat.getStdErr();
 
     init.run(allocator, options, stdout_writer) catch |err| {
         switch (err) {

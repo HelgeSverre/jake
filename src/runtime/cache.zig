@@ -295,6 +295,8 @@ pub const Cache = struct {
     }
 
     /// Update one or more cache entries from a literal path or glob pattern.
+    /// Expands the glob and hashes each matching file once, computing both
+    /// individual entries and the aggregate glob fingerprint in a single pass.
     pub fn updatePattern(self: *Cache, pattern: []const u8) !void {
         if (!glob_mod.isGlobPattern(pattern)) {
             return self.update(pattern);
@@ -308,13 +310,39 @@ pub const Cache = struct {
             self.allocator.free(files);
         }
 
-        for (files) |file| {
-            try self.update(file);
+        std.mem.sort([]const u8, files, {}, struct {
+            fn lessThan(_: void, a: []const u8, b: []const u8) bool {
+                return std.mem.lessThan(u8, a, b);
+            }
+        }.lessThan);
+
+        var hasher = std.crypto.hash.sha2.Sha256.init(.{});
+        hasher.update(pattern);
+        hasher.update("\x00");
+
+        for (files) |path| {
+            const file = try std.fs.cwd().openFile(path, .{});
+            defer file.close();
+            const stat = try file.stat();
+            const digest = try hashFile(file);
+
+            try self.putHash(path, .{
+                .content_hash = digest,
+                .mtime = stat.mtime,
+            });
+
+            hasher.update(path);
+            hasher.update("\x00");
+            hasher.update(&digest);
+            hasher.update("\x00");
         }
+
         const key = try globKey(self.allocator, pattern);
         defer self.allocator.free(key);
-        const fingerprint = try globFingerprint(self.allocator, pattern);
-        try self.putHash(key, fingerprint);
+        try self.putHash(key, .{
+            .content_hash = hasher.finalResult(),
+            .mtime = if (files.len == 0) unavailable_mtime else 0,
+        });
     }
 
     fn hashFile(file: std.fs.File) ![32]u8 {
@@ -332,7 +360,10 @@ pub const Cache = struct {
 
     /// Load cache from disk
     pub fn load(self: *Cache) !void {
-        const cache_file = std.fs.cwd().openFile(".jake/cache", .{}) catch |err| {
+        const cache_path = try std.fs.path.join(self.allocator, &.{ self.cache_dir, "cache" });
+        defer self.allocator.free(cache_path);
+
+        const cache_file = std.fs.cwd().openFile(cache_path, .{}) catch |err| {
             if (err == error.FileNotFound) return;
             return err;
         };
@@ -350,6 +381,8 @@ pub const Cache = struct {
             const hash_hex = parts.next() orelse continue;
             const mtime_str = parts.next() orelse continue;
 
+            // Require exact 64 hex chars (32 bytes) so no bytes stay undefined.
+            if (hash_hex.len != 64) continue;
             var hash: [32]u8 = undefined;
             _ = std.fmt.hexToBytes(&hash, hash_hex) catch continue;
             const mtime = std.fmt.parseInt(i128, mtime_str, 10) catch continue;
@@ -369,32 +402,41 @@ pub const Cache = struct {
         }
     }
 
-    /// Save cache to disk
+    /// Save cache to disk in a single buffered write
     pub fn save(self: *Cache) !void {
-        std.fs.cwd().makeDir(".jake") catch |err| {
+        std.fs.cwd().makePath(self.cache_dir) catch |err| {
             if (err != error.PathAlreadyExists) return err;
         };
 
-        const cache_file = try std.fs.cwd().createFile(".jake/cache", .{});
-        defer cache_file.close();
+        const cache_path = try std.fs.path.join(self.allocator, &.{ self.cache_dir, "cache" });
+        defer self.allocator.free(cache_path);
 
+        var out: std.ArrayListUnmanaged(u8) = .empty;
+        defer out.deinit(self.allocator);
+        try out.ensureTotalCapacity(self.allocator, self.hashes.count() * 96);
+
+        const hex_chars = "0123456789abcdef";
         var iter = self.hashes.iterator();
         while (iter.next()) |entry| {
-            // Write key
-            cache_file.writeAll(entry.key_ptr.*) catch continue;
-            cache_file.writeAll("\x00") catch continue;
-            // Write hash as hex
+            try out.appendSlice(self.allocator, entry.key_ptr.*);
+            try out.append(self.allocator, '\x00');
+
             var hex_buf: [64]u8 = undefined;
             for (entry.value_ptr.content_hash, 0..) |byte, i| {
-                _ = std.fmt.bufPrint(hex_buf[i * 2 ..][0..2], "{x:0>2}", .{byte}) catch break;
+                hex_buf[i * 2] = hex_chars[byte >> 4];
+                hex_buf[i * 2 + 1] = hex_chars[byte & 0x0f];
             }
-            cache_file.writeAll(hex_buf[0..64]) catch continue;
-            cache_file.writeAll("\x00") catch continue;
-            // Write mtime
-            var mtime_buf: [32]u8 = undefined;
+            try out.appendSlice(self.allocator, &hex_buf);
+            try out.append(self.allocator, '\x00');
+
+            var mtime_buf: [48]u8 = undefined;
             const mtime = std.fmt.bufPrint(&mtime_buf, "{d}\n", .{entry.value_ptr.mtime}) catch continue;
-            cache_file.writeAll(mtime) catch continue;
+            try out.appendSlice(self.allocator, mtime);
         }
+
+        const cache_file = try std.fs.cwd().createFile(cache_path, .{});
+        defer cache_file.close();
+        try cache_file.writeAll(out.items);
     }
 };
 

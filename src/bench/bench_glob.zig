@@ -16,16 +16,20 @@ const test_paths = [_][]const u8{
 
 fn benchMatchSimple(_: std.mem.Allocator) void {
     const pattern = "*.zig";
+    var matched: usize = 0;
     for (test_paths) |path| {
-        _ = jake.glob.match(pattern, path);
+        if (jake.glob.match(pattern, path)) matched += 1;
     }
+    std.mem.doNotOptimizeAway(matched);
 }
 
 fn benchMatchRecursive(_: std.mem.Allocator) void {
     const pattern = "**/*.zig";
+    var matched: usize = 0;
     for (test_paths) |path| {
-        _ = jake.glob.match(pattern, path);
+        if (jake.glob.match(pattern, path)) matched += 1;
     }
+    std.mem.doNotOptimizeAway(matched);
 }
 
 fn benchIsGlobPattern(_: std.mem.Allocator) void {
@@ -37,9 +41,11 @@ fn benchIsGlobPattern(_: std.mem.Allocator) void {
         "file?.txt",
         "no_glob_here",
     };
+    var count: usize = 0;
     for (patterns) |pattern| {
-        _ = jake.glob.isGlobPattern(pattern);
+        if (jake.glob.isGlobPattern(pattern)) count += 1;
     }
+    std.mem.doNotOptimizeAway(count);
 }
 
 pub fn run(allocator: std.mem.Allocator, stdout: std.fs.File) !void {

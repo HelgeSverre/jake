@@ -18,34 +18,39 @@ pub const ExternalFiles = struct {
     }
 };
 
+fn freeExternalRecipeStrings(allocator: std.mem.Allocator, recipe: Recipe) void {
+    allocator.free(recipe.name);
+    if (recipe.description) |desc| {
+        allocator.free(desc);
+    }
+    if (recipe.group) |g| {
+        allocator.free(g);
+    }
+    if (recipe.origin) |origin| {
+        allocator.free(origin.original_name);
+        if (origin.source_file) |sf| {
+            allocator.free(sf);
+        }
+    }
+}
+
 pub const ExternalRecipes = struct {
     recipes: []Recipe,
     allocator: std.mem.Allocator,
 
     pub fn deinit(self: *ExternalRecipes) void {
         for (self.recipes) |recipe| {
-            self.allocator.free(recipe.name);
-            if (recipe.description) |desc| {
-                self.allocator.free(desc);
-            }
-            if (recipe.group) |g| {
-                self.allocator.free(g);
-            }
-            // Free the duplicated origin strings
-            if (recipe.origin) |origin| {
-                self.allocator.free(origin.original_name);
-                if (origin.source_file) |sf| {
-                    self.allocator.free(sf);
-                }
-            }
+            freeExternalRecipeStrings(self.allocator, recipe);
         }
-        self.allocator.free(self.recipes);
+        if (self.recipes.len > 0) {
+            self.allocator.free(self.recipes);
+        }
     }
 };
 
 fn ownedEmptyExternalRecipes(allocator: std.mem.Allocator) ExternalRecipes {
     return .{
-        .recipes = allocator.alloc(Recipe, 0) catch unreachable,
+        .recipes = &.{},
         .allocator = allocator,
     };
 }
@@ -72,6 +77,7 @@ pub fn detectExternalFiles(allocator: std.mem.Allocator, dir_path: []const u8) !
 /// Detect Makefile and Justfile in an already-open directory
 pub fn detectExternalFilesInDir(allocator: std.mem.Allocator, dir: std.fs.Dir) !ExternalFiles {
     var result = ExternalFiles{ .makefile = null, .justfile = null };
+    errdefer result.deinit(allocator);
 
     // Check for Makefile variants (in priority order)
     const makefile_names = [_][]const u8{ "GNUmakefile", "Makefile", "makefile" };
@@ -270,6 +276,10 @@ fn runJustList(allocator: std.mem.Allocator, path_param: []const u8) !ExternalRe
         // `just` not installed, return empty
         return ownedEmptyExternalRecipes(allocator);
     };
+    var waited = false;
+    defer if (!waited) {
+        _ = child.wait() catch {};
+    };
 
     const stdout_file = child.stdout orelse {
         return ownedEmptyExternalRecipes(allocator);
@@ -279,9 +289,15 @@ fn runJustList(allocator: std.mem.Allocator, path_param: []const u8) !ExternalRe
     };
     defer allocator.free(stdout);
 
-    _ = child.wait() catch {
+    const term = child.wait() catch {
+        waited = true;
         return ownedEmptyExternalRecipes(allocator);
     };
+    waited = true;
+    switch (term) {
+        .Exited => |code| if (code != 0) return ownedEmptyExternalRecipes(allocator),
+        else => return ownedEmptyExternalRecipes(allocator),
+    }
 
     return parseJustListOutput(allocator, stdout, path_param);
 }
@@ -646,14 +662,7 @@ pub fn loadAndMergeExternalRecipes(
     var all_external: std.ArrayListUnmanaged(Recipe) = .empty;
     errdefer {
         for (all_external.items) |recipe| {
-            allocator.free(recipe.name);
-            if (recipe.description) |desc| allocator.free(desc);
-            if (recipe.origin) |origin| {
-                allocator.free(origin.original_name);
-                if (origin.source_file) |source_file| {
-                    allocator.free(source_file);
-                }
-            }
+            freeExternalRecipeStrings(allocator, recipe);
         }
         all_external.deinit(allocator);
     }
@@ -663,12 +672,16 @@ pub fn loadAndMergeExternalRecipes(
         const makefile_path = try joinBasePath(allocator, base_dir, makefile_name);
         defer allocator.free(makefile_path);
 
-        const make_recipes = try parseMakefile(allocator, makefile_path);
-        defer allocator.free(make_recipes.recipes);
-        // Don't call make_recipes.deinit() - we're taking ownership of the recipes
+        var make_recipes = try parseMakefile(allocator, makefile_path);
+        var transferred = false;
+        defer if (!transferred) make_recipes.deinit();
+
+        try all_external.ensureUnusedCapacity(allocator, make_recipes.recipes.len);
         for (make_recipes.recipes) |recipe| {
-            try all_external.append(allocator, recipe);
+            all_external.appendAssumeCapacity(recipe);
         }
+        if (make_recipes.recipes.len > 0) allocator.free(make_recipes.recipes);
+        transferred = true;
     }
 
     // Parse Justfile if present
@@ -676,39 +689,41 @@ pub fn loadAndMergeExternalRecipes(
         const justfile_path = try joinBasePath(allocator, base_dir, justfile_name);
         defer allocator.free(justfile_path);
 
-        const just_recipes = try parseJustfile(allocator, justfile_path);
-        defer allocator.free(just_recipes.recipes);
-        // Don't call just_recipes.deinit() - we're taking ownership of the recipes
+        var just_recipes = try parseJustfile(allocator, justfile_path);
+        var transferred = false;
+        defer if (!transferred) just_recipes.deinit();
+
+        try all_external.ensureUnusedCapacity(allocator, just_recipes.recipes.len);
         for (just_recipes.recipes) |recipe| {
-            try all_external.append(allocator, recipe);
+            all_external.appendAssumeCapacity(recipe);
         }
+        if (just_recipes.recipes.len > 0) allocator.free(just_recipes.recipes);
+        transferred = true;
     }
 
     if (all_external.items.len == 0) {
+        all_external.deinit(allocator);
         return null;
     }
 
-    // Merge external recipes into the jakefile's recipes
+    // Finalize owned_external and allocate the merged recipes array BEFORE
+    // mutating jakefile.recipes so any OOM leaves jakefile intact and cannot
+    // cause a use-after-free or double-free.
     const existing_len = jakefile.recipes.len;
     const new_len = existing_len + all_external.items.len;
-
-    // Save old slice to free after copying
-    const old_recipes = jakefile.recipes;
-
-    // Allocate new recipes array
     const new_recipes = try allocator.alloc(Recipe, new_len);
+    errdefer allocator.free(new_recipes);
+
+    const owned_external = try all_external.toOwnedSlice(allocator);
+    // From this point on, no fallible operations remain.
+    const old_recipes = jakefile.recipes;
     @memcpy(new_recipes[0..existing_len], old_recipes);
-    @memcpy(new_recipes[existing_len..], all_external.items);
-
-    // Free the old slice (just the array backing, not the Recipe internal allocations
-    // which are shallow-copied and will be freed by jakefile.deinit)
+    @memcpy(new_recipes[existing_len..], owned_external);
     allocator.free(old_recipes);
-
-    // Replace the jakefile's recipes slice with the merged array
     jakefile.recipes = new_recipes;
 
     return ExternalRecipes{
-        .recipes = try all_external.toOwnedSlice(allocator),
+        .recipes = owned_external,
         .allocator = allocator,
     };
 }

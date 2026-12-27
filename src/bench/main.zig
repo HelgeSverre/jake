@@ -6,6 +6,7 @@
 //! Uses std.time.Timer for benchmarking (compatible with all Zig versions)
 
 const std = @import("std");
+const builtin = @import("builtin");
 const jake = @import("jake");
 const compat = jake.compat;
 
@@ -17,9 +18,12 @@ const bench_cache = @import("bench_cache.zig");
 const bench_parallel = @import("bench_parallel.zig");
 
 pub fn main() !void {
-    var gpa = std.heap.DebugAllocator(.{}){};
-    defer _ = gpa.deinit();
-    const allocator = gpa.allocator();
+    var debug_allocator: if (builtin.mode == .Debug) std.heap.DebugAllocator(.{}) else void =
+        if (builtin.mode == .Debug) .{} else {};
+    defer if (builtin.mode == .Debug) {
+        _ = debug_allocator.deinit();
+    };
+    const allocator = if (builtin.mode == .Debug) debug_allocator.allocator() else std.heap.smp_allocator;
 
     const stdout = compat.getStdOut();
 

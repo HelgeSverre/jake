@@ -4,17 +4,6 @@ const std = @import("std");
 const jake = @import("jake");
 const main = @import("main.zig");
 
-fn setupExecutor(allocator: std.mem.Allocator, source: []const u8) ?struct { jake.Executor, jake.Jakefile } {
-    var lex = jake.Lexer.init(source);
-    var p = jake.Parser.init(allocator, &lex);
-    var jakefile = p.parseJakefile() catch return null;
-
-    var exec = jake.Executor.init(allocator, &jakefile) catch return null;
-    exec.ctx.dry_run = true;
-
-    return .{ exec, jakefile };
-}
-
 const simple_jakefile =
     \\task build:
     \\    echo "building"
@@ -35,21 +24,29 @@ const variable_jakefile =
 ;
 
 fn benchExecuteSimple(allocator: std.mem.Allocator) void {
-    const setup = setupExecutor(allocator, simple_jakefile) orelse return;
-    var exec = setup[0];
-    var jakefile = setup[1];
+    var lex = jake.Lexer.init(simple_jakefile);
+    var p = jake.Parser.init(allocator, &lex);
+    var jakefile = p.parseJakefile() catch return;
     defer jakefile.deinit(allocator);
-    defer exec.deinit();
+
+    var exec = jake.Executor.init(allocator, &jakefile) catch return;
+    defer exec.deinitWithoutSavingCache();
+    exec.ctx.dry_run = true;
+    exec.ctx.silent = true;
 
     exec.execute("deploy") catch {};
 }
 
 fn benchExecuteVariables(allocator: std.mem.Allocator) void {
-    const setup = setupExecutor(allocator, variable_jakefile) orelse return;
-    var exec = setup[0];
-    var jakefile = setup[1];
+    var lex = jake.Lexer.init(variable_jakefile);
+    var p = jake.Parser.init(allocator, &lex);
+    var jakefile = p.parseJakefile() catch return;
     defer jakefile.deinit(allocator);
-    defer exec.deinit();
+
+    var exec = jake.Executor.init(allocator, &jakefile) catch return;
+    defer exec.deinitWithoutSavingCache();
+    exec.ctx.dry_run = true;
+    exec.ctx.silent = true;
 
     exec.execute("build") catch {};
 }

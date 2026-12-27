@@ -30,34 +30,6 @@ fn getGitVersion(b: *std.Build) []const u8 {
     return trimmed;
 }
 
-/// Get git commit hash (short, 7 chars)
-fn getGitHash(b: *std.Build) []const u8 {
-    var code: u8 = 0;
-    const result = b.runAllowFail(&.{ "git", "rev-parse", "--short", "HEAD" }, &code, ignore_stderr) catch {
-        return "unknown";
-    };
-    return std.mem.trim(u8, result, "\n\r ");
-}
-
-/// Check if working tree has uncommitted changes
-fn getGitDirty(b: *std.Build) []const u8 {
-    var code: u8 = 0;
-    const result = b.runAllowFail(&.{ "git", "status", "--porcelain" }, &code, ignore_stderr) catch {
-        return "";
-    };
-    return if (result.len > 0) "-dirty" else "";
-}
-
-/// Get current date and time in YYYY-MM-DD HH:MM:SS format
-fn getBuildDate(b: *std.Build) []const u8 {
-    // Run date command to get current date and time
-    var code: u8 = 0;
-    const result = b.runAllowFail(&.{ "date", "+%Y-%m-%d %H:%M:%S" }, &code, ignore_stderr) catch {
-        return "unknown";
-    };
-    return std.mem.trim(u8, result, "\n\r ");
-}
-
 // Although this function looks imperative, it does not perform the build
 // directly and instead it mutates the build graph (`b`) that will be then
 // executed by an external runner. The functions in `std.Build` implement a DSL
@@ -82,12 +54,10 @@ pub fn build(b: *std.Build) void {
     // ---------------------------------------------------------------------
     // Build options (version metadata)
     // ---------------------------------------------------------------------
+    // Only emit options actually consumed by src/ so `zig build` remains
+    // reproducible and doesn't invalidate the build cache every second.
     const options = b.addOptions();
     options.addOption([]const u8, "version", getGitVersion(b));
-    options.addOption([]const u8, "git_hash", getGitHash(b));
-    options.addOption([]const u8, "git_dirty", getGitDirty(b));
-    options.addOption([]const u8, "build_date", getBuildDate(b));
-    options.addOption([]const u8, "optimize_mode", @tagName(optimize));
 
     // This creates a module, which represents a collection of source files alongside
     // some compilation options, such as optimization mode and linked system libraries.
