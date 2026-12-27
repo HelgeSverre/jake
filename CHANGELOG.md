@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-27
+
 ### Added
 
 - **`--silent` and `@silent` suppress jake's own status chrome (jake#37).** jake prints a `→ name` start line, a `✓ name <time>` completion line, and a `Successfully ran N tasks / Total time` footer to stderr around every recipe. The new `--silent` flag (and `JAKE_SILENT` env var) hides that chrome for the whole run, while the recipe-level `@silent` directive hides it for one recipe; the recipe's stdout/stderr, error diagnostics, exit codes, listings, watch chrome, and the web UI are unchanged. `@silent` also implies `@quiet`, so it hides `-v` command echoing too. `--silent` is stronger than the existing `@quiet` (which only suppresses command echoing) and is deliberately not named `--quiet` to avoid overloading that word.
@@ -662,6 +664,7 @@ Windows fix-up release. Brings Windows CI from fully red to fully green and unbl
   - Multi-platform build support (Linux, macOS, Windows)
   - Cross-compilation for x86_64 and aarch64
 
+[0.10.0]: https://github.com/HelgeSverre/jake/releases/tag/v0.10.0
 [0.7.0]: https://github.com/HelgeSverre/jake/releases/tag/v0.7.0
 [0.6.0]: https://github.com/HelgeSverre/jake/releases/tag/v0.6.0
 [0.5.0]: https://github.com/HelgeSverre/jake/releases/tag/v0.5.0
