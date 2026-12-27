@@ -319,7 +319,7 @@ pub const WebUIServer = struct {
         } else if (std.mem.eql(u8, path, "/favicon.ico")) {
             try serveFavicon(conn.stream);
         } else if (std.mem.eql(u8, path, "/api/status")) {
-            try serveJSON(conn.stream, "{\"status\":\"ok\"}");
+            try serveJSON(conn.stream, protocol.status_ok_json);
         } else {
             try serve404(conn.stream);
         }
@@ -364,7 +364,7 @@ pub const WebUIServer = struct {
             return err;
         };
         // Initial recipe data and execution snapshot precede any live events.
-        const init_msg = self.getInitMessage() catch "{\"type\":\"init\",\"recipes\":[],\"variables\":{}}";
+        const init_msg = self.getInitMessage() catch protocol.empty_init_json;
         client.sendText(init_msg) catch client.shutdown();
         self.sendRunStateLocked(client) catch client.shutdown();
         self.mutex.unlock();
@@ -426,10 +426,8 @@ pub const WebUIServer = struct {
         }
     }
 
-    fn sendError(self: *WebUIServer, client: *WebSocketClient, message: []const u8) void {
-        const json = protocol.serializeError(self.allocator, message) catch return;
-        defer self.allocator.free(json);
-        client.sendText(json) catch {};
+    fn sendError(client: *WebSocketClient, comptime message: []const u8) void {
+        client.sendText(protocol.comptimeJson(.{ .type = "error", .message = message })) catch {};
     }
 
     /// Handle a JSON command from a WebSocket client.
@@ -437,7 +435,7 @@ pub const WebUIServer = struct {
     /// would make other clients mark their own healthy runs as failed.
     fn handleClientCommand(self: *WebUIServer, client: *WebSocketClient, payload: []const u8) void {
         const command = parseClientCommand(self.allocator, payload) catch {
-            self.sendError(client, "Invalid command payload");
+            sendError(client, "Invalid command payload");
             return;
         };
 
@@ -450,18 +448,18 @@ pub const WebUIServer = struct {
                 self.execution_mutex.lock();
                 defer self.execution_mutex.unlock();
                 if (self.execution_active.load(.acquire)) {
-                    self.sendError(client, "A task is already running");
+                    sendError(client, "A task is already running");
                     return;
                 }
 
                 if (self.jakefile == null or self.index == null or self.runtime == null) {
-                    self.sendError(client, "No Jakefile loaded");
+                    sendError(client, "No Jakefile loaded");
                     return;
                 }
 
                 if (self.index.?.getRecipe(request.task_name)) |recipe| {
                     if (recipe.isPrivate()) {
-                        self.sendError(client, "Cannot run private recipe");
+                        sendError(client, "Cannot run private recipe");
                         return;
                     }
                 }
@@ -484,7 +482,7 @@ pub const WebUIServer = struct {
 
                 self.execution_thread = std.Thread.spawn(.{}, executeRecipeThread, .{ self, request }) catch {
                     self.finishRun(true);
-                    self.sendError(client, "Failed to start execution thread");
+                    sendError(client, "Failed to start execution thread");
                     return;
                 };
                 request_owned = false;

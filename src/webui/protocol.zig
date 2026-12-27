@@ -102,6 +102,26 @@ fn writeSanitizedJsonChars(bytes: []const u8, options: std.json.Stringify.Option
 
 const EmptyObject = struct {};
 
+pub fn comptimeJson(comptime v: anytype) []const u8 {
+    return comptime blk: {
+        var buf: [256]u8 = undefined;
+        var out: std.io.Writer = .fixed(&buf);
+        std.json.Stringify.value(v, .{}, &out) catch @compileError("comptimeJson buffer too small");
+        const result: [out.end]u8 = buf[0..out.end].*;
+        break :blk &result;
+    };
+}
+
+pub const empty_init_json = comptimeJson(.{
+    .type = "init",
+    .recipes = &[_]EmptyObject{},
+    .variables = EmptyObject{},
+});
+
+pub const status_ok_json = comptimeJson(.{
+    .status = "ok",
+});
+
 const ParamJson = struct {
     name: LossyUtf8,
     default: ?LossyUtf8,
@@ -336,11 +356,16 @@ pub fn serializeRunState(
     }, .{});
 }
 
-pub fn serializeError(allocator: std.mem.Allocator, message: []const u8) ![]u8 {
-    return std.json.Stringify.valueAlloc(allocator, .{
-        .type = "error",
-        .message = lossy(message),
-    }, .{});
+test "comptimeJson builds static JSON payloads at compile time" {
+    try std.testing.expectEqualStrings(
+        \\{"type":"init","recipes":[],"variables":{}}
+    , empty_init_json);
+    try std.testing.expectEqualStrings(
+        \\{"status":"ok"}
+    , status_ok_json);
+    try std.testing.expectEqualStrings(
+        \\{"type":"error","message":"No Jakefile loaded"}
+    , comptimeJson(.{ .type = "error", .message = "No Jakefile loaded" }));
 }
 
 test "LossyUtf8 sanitizes invalid UTF-8 bytes and escapes JSON characters" {
