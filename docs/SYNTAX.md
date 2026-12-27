@@ -126,11 +126,11 @@ They remain runnable by name (`jake dist/app.js`) and usable as dependencies.
 
 #### 2.3 Simple Recipe
 
-Make-style recipe without keyword prefix.
+Make-style recipe without keyword prefix. Supports parameters and dependencies just like `task` recipes.
 
 ```jake
-build:
-    cargo build
+build target="debug":
+    cargo build --profile {{target}}
 ```
 
 **Scope Names:**
@@ -154,7 +154,7 @@ task deploy: [build, test, lint]
 
 ### 4. Recipe Parameters
 
-Parameters are declared after the recipe name, optionally with defaults.
+Parameters are declared after the recipe name on `task` or simple recipes, optionally with defaults. Parameters without a default are **required** — invoking the recipe without providing a value fails with an error (use `param=""` to allow an empty default).
 
 ```jake
 task greet name="World":
@@ -162,7 +162,12 @@ task greet name="World":
 
 task build mode:  # Required parameter
     cargo build --{{mode}}
+
+deploy env="staging": [build]  # Simple recipe with parameter
+    ./deploy.sh {{env}}
 ```
+
+Positional CLI arguments (`jake deploy prod`) bind left-to-right to the invoked target recipe's parameters only (not to dependencies). Named `key=value` arguments override positional values.
 
 **Scope Names:**
 
@@ -175,11 +180,11 @@ task build mode:  # Required parameter
 
 ### 5.1 Variable Assignment
 
-Top-level variable assignments.
+Top-level variable assignments (no trailing semicolons).
 
 ```jake
-VERSION = "1.0.0";
-BUILD_DIR = dist;
+VERSION = "1.0.0"
+BUILD_DIR = dist
 ```
 
 **Scope Names:**
@@ -189,11 +194,12 @@ BUILD_DIR = dist;
 
 ### 5.2 Jake Variable Interpolation
 
-Variables are interpolated using double-brace syntax.
+Variables are interpolated using double-brace syntax. Escape a literal `{{` with `\{{`.
 
 ```jake
 echo "Version: {{VERSION}}"
 echo "Build dir: {{BUILD_DIR}}"
+echo "Literal: \{{not_expanded}}"
 ```
 
 **Scope Names:**
@@ -203,7 +209,7 @@ echo "Build dir: {{BUILD_DIR}}"
 
 ### 5.3 Environment Variable References
 
-Shell-style environment variable references.
+Shell-style environment variable references are expanded by the shell at command execution time (Jake does not pre-expand `$VAR` before passing commands to the shell).
 
 ```jake
 echo "Home: $HOME"
@@ -214,35 +220,37 @@ echo "Path: ${PATH}"
 
 ### 5.4 Positional Variables
 
-Shell positional parameters.
+Positional CLI arguments passed to the target recipe use double-brace syntax.
 
 ```jake
-echo $1 $2 $@
+echo {{$1}} {{$2}} {{$@}}
 ```
 
 **Scope Name:** `variable.language.positional.jake`
 
 ### 5.5 Variable Precedence
 
-When the same variable name is defined in multiple places, the following precedence applies (highest to lowest):
+Jake has two separate namespaces: `{{var}}` (Jakefile variables and recipe parameters) and `$VAR` (shell environment variables).
 
-1. **Recipe parameters** (passed via CLI: `jake build env=prod`)
-2. **Environment variables** (loaded via `@dotenv` or from shell)
-3. **Jakefile variables** (defined with `=` assignment)
+For `{{var}}` (highest to lowest):
 
-This means `@dotenv` should appear **before** variable assignments to allow `.env` files to override defaults:
+1. **Recipe parameters** (passed via CLI: `jake build mode=release` or positional `jake build release`)
+2. **Jakefile variables** (defined with `=` assignment; root Jakefile overrides imported files)
+
+For `$VAR` (highest to lowest, standard dotenv convention):
+
+1. **Inherited / command-line shell environment** (`PORT=9999 jake serve`)
+2. **`@export` directives** (`@export PORT = 8080`)
+3. **`.env` files loaded by `@dotenv`**
 
 ```jake
-@dotenv                    # Load .env first
-PORT = "3000"              # Default value (overridden by .env if PORT is set there)
+@dotenv                    # Load .env defaults
+PORT = "3000"              # Jakefile variable (separate from $PORT)
 
 task serve:
-    echo "Running on port {{PORT}}"
+    echo "Jake var: {{PORT}}"
+    echo "Shell env: $PORT"
 ```
-
-With `.env` containing `PORT=8080`, the task outputs: `Running on port 8080`
-
-Without `.env` or if `PORT` is not set, it uses the default: `Running on port 3000`
 
 #### 5.6 Command-line argument grammar
 
@@ -272,13 +280,13 @@ Appear at the top level of a Jakefile (not indented).
 | `@import`   | Import another Jakefile                                                    | `@import "jake/ci.jake" as ci`       |
 | `@rooted`   | Resolve this file's relative paths against its own directory when imported | `@rooted`                            |
 | `@dotenv`   | Load environment file                                                      | `@dotenv .env.local`                 |
-| `@require`  | Require environment variables                                              | `@require NODE_ENV API_KEY`          |
+| `@require`  | Require environment variables globally (applies to every recipe)           | `@require NODE_ENV API_KEY`          |
 | `@export`   | Export variable to environment                                             | `@export PATH = $PATH:./bin`         |
 | `@pre`      | Global pre-hook                                                            | `@pre echo "Starting..."`            |
 | `@post`     | Global post-hook                                                           | `@post echo "Done!"`                 |
 | `@before`   | Targeted pre-hook                                                          | `@before deploy echo "Deploying..."` |
 | `@after`    | Targeted post-hook                                                         | `@after deploy notify-slack`         |
-| `@on_error` | Global error handler                                                       | `@on_error echo "Failed!"`           |
+| `@on_error` | Global or targeted (`@on_error recipe: cmd`) error handler                 | `@on_error deploy: ./rollback.sh`    |
 | `@default`  | Mark next recipe as default                                                | `@default`                           |
 
 **Scope Name:** `keyword.control.directive.jake`
@@ -337,7 +345,7 @@ back to root-relative.
 
 ### 6.2 Recipe Metadata Directives
 
-Appear before a recipe definition to set metadata.
+Appear immediately before a recipe definition (not inside recipe bodies — placing metadata or global directives inside a recipe body is a syntax error).
 
 | Directive   | Purpose                         | Example                     |
 | ----------- | ------------------------------- | --------------------------- |
@@ -347,8 +355,11 @@ Appear before a recipe definition to set metadata.
 | `@quiet`    | Suppress command echoing        | `@quiet`                    |
 | `@silent`   | Suppress jake's status chrome   | `@silent`                   |
 | `@hidden`   | Hide from recipe listings       | `@hidden`                   |
+| `@timeout`  | Recipe execution timeout        | `@timeout 5m`               |
 | `@platform` | OS-specific recipe              | `@platform macos linux`     |
 | `@needs`    | Require commands (recipe-level) | `@needs docker kubectl`     |
+| `@cd`       | Set initial working directory   | `@cd packages/web`          |
+| `@shell`    | Set shell interpreter           | `@shell bash`               |
 
 **Scope Names:**
 
@@ -360,26 +371,25 @@ Appear before a recipe definition to set metadata.
 
 Appear inside recipe body (indented).
 
-| Directive   | Purpose                      | Example                         |
-| ----------- | ---------------------------- | ------------------------------- |
-| `@if`       | Conditional execution        | `@if exists(Cargo.toml)`        |
-| `@elif`     | Else-if branch               | `@elif env(CI)`                 |
-| `@else`     | Else branch                  | `@else`                         |
-| `@end`      | End conditional/loop         | `@end`                          |
-| `@each`     | Loop iteration               | `@each {{files}}`               |
-| `@needs`    | Require commands             | `@needs npm "Install Node.js"`  |
-| `@confirm`  | User confirmation prompt     | `@confirm "Deploy to prod?"`    |
-| `@cache`    | Cache based on file          | `@cache package-lock.json`      |
-| `@watch`    | Watch files for changes      | `@watch src/**/*.ts`            |
-| `@cd`       | Change working directory     | `@cd src/app`                   |
-| `@shell`    | Set shell interpreter        | `@shell bash`                   |
-| `@ignore`   | Ignore command failure       | `@ignore`                       |
-| `@launch`   | Open file/URL cross-platform | `@launch https://example.com`   |
-| `@require`  | Require environment variable | `@require API_KEY`              |
-| `@export`   | Export to environment        | `@export NODE_ENV = production` |
-| `@pre`      | Recipe pre-hook              | `@pre echo "Starting..."`       |
-| `@post`     | Recipe post-hook             | `@post cleanup`                 |
-| `@on_error` | Recipe error hook            | `@on_error ./rollback.sh`       |
+| Directive   | Purpose                                                | Example                         |
+| ----------- | ------------------------------------------------------ | ------------------------------- |
+| `@if`       | Conditional execution (supports `!`, `&&`, `\|\|`, `()`) | `@if !env(CI) && exists(foo)`   |
+| `@elif`     | Else-if branch                                         | `@elif env(CI)`                 |
+| `@else`     | Else branch                                            | `@else`                         |
+| `@end`      | End conditional/loop                                   | `@end`                          |
+| `@each`     | Loop iteration                                         | `@each {{files}}`               |
+| `@needs`    | Require commands                                       | `@needs npm "Install Node.js"`  |
+| `@confirm`  | User confirmation prompt                               | `@confirm "Deploy to prod?"`    |
+| `@cache`    | Cache based on file                                    | `@cache package-lock.json`      |
+| `@watch`    | Watch files for changes                                | `@watch src/**/*.ts`            |
+| `@cd`       | Change working directory for subsequent commands       | `@cd src/app`                   |
+| `@shell`    | Set shell interpreter for recipe                       | `@shell bash`                   |
+| `@ignore`   | Ignore failure of next command or inline command       | `@ignore rm -rf dist`           |
+| `@launch`   | Open file/URL cross-platform                           | `@launch https://example.com`   |
+| `@require`  | Require environment variable (scoped to this recipe)   | `@require API_KEY`              |
+| `@pre`      | Recipe pre-hook                                        | `@pre echo "Starting..."`       |
+| `@post`     | Recipe post-hook                                       | `@post cleanup`                 |
+| `@on_error` | Recipe error hook                                      | `@on_error ./rollback.sh`       |
 
 **Scope Names:**
 
@@ -575,12 +585,11 @@ For implementers, here are the raw token tags from Jake's lexer:
 - `kw_task`, `kw_file`, `kw_default`
 - `kw_if`, `kw_elif`, `kw_else`, `kw_end`
 - `kw_import`, `kw_as`
-- `kw_dotenv`, `kw_rooted`, `kw_require`, `kw_watch`, `kw_cache`, `kw_needs`, `kw_confirm`, `kw_each`
+- `kw_dotenv`, `kw_rooted`, `kw_require`, `kw_watch`, `kw_cache`, `kw_needs`, `kw_confirm`, `kw_each`, `kw_launch`
 - `kw_pre`, `kw_post`, `kw_before`, `kw_after`, `kw_on_error`
 - `kw_export`, `kw_cd`, `kw_shell`, `kw_ignore`
-- `kw_group`, `kw_desc`, `kw_description`
-- `kw_only`, `kw_only_os`, `kw_platform`
-- `kw_alias`, `kw_quiet`, `kw_silent`
+- `kw_group`, `kw_desc`, `kw_platform`, `kw_timeout`
+- `kw_alias`, `kw_quiet`, `kw_silent`, `kw_hidden`
 
 ### Literals
 
@@ -591,7 +600,7 @@ For implementers, here are the raw token tags from Jake's lexer:
 
 ### Symbols
 
-- `equals` (=), `colon` (:), `comma` (,), `pipe` (|), `arrow` (->), `at` (@)
+- `equals` (=), `colon` (:), `comma` (,), `arrow` (->), `at` (@)
 - `l_bracket` ([), `r_bracket` (]), `l_brace` ({), `r_brace` (}), `l_paren` ((), `r_paren` ())
 
 ### Whitespace

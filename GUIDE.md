@@ -1057,8 +1057,8 @@ task test-unit:
 Add a description shown in listings:
 
 ```jake
+@desc "Deploy application to production server"
 task deploy:
-    @desc "Deploy application to production server"
     ./deploy.sh
 ```
 
@@ -1155,7 +1155,8 @@ way to strip the chrome if you would rather not use the flag. Note that with
 Define alternative names for a recipe:
 
 ```jake
-task build | b | compile:
+@alias b compile
+task build:
     cargo build
 ```
 

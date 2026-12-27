@@ -13,15 +13,16 @@ Placed at the top level of a Jakefile (outside any recipe).
 | `@dotenv`                | Load `.env` from the current working directory                                                                         |
 | `@dotenv "path"`         | Load a specific env file                                                                                               |
 | `@export VAR=value`      | Export an environment variable to all subprocess commands                                                              |
-| `@require VAR...`        | Require environment variables to be set — Jake exits with an error if any are missing                                  |
-| `@import "path"`         | Import all recipes from another Jakefile                                                                               |
-| `@import "path" as name` | Import with a namespace prefix (recipes become `name.recipe`)                                                          |
-| `@rooted`                | Resolve this file's recipe relative paths (`@cd`, `file` targets) against its own directory when imported (see below)  |
-| `@pre command`           | Global pre-hook — runs before every recipe                                                                             |
-| `@post command`          | Global post-hook — runs after every recipe                                                                             |
-| `@before recipe command` | Targeted pre-hook — runs before a specific recipe only                                                                 |
-| `@after recipe command`  | Targeted post-hook — runs after a specific recipe only                                                                 |
-| `@on_error command`      | Global error hook — runs if any recipe fails. For recipe-specific error hooks, use `@on_error` inside the recipe body. |
+| `@require VAR...`          | Require environment variables globally (applies to all recipes; for a single recipe, place `@require` inside its body) |
+| `@import "path"`           | Import all recipes from another Jakefile                                                                               |
+| `@import "path" as name`   | Import with a namespace prefix (recipes become `name.recipe`)                                                          |
+| `@rooted`                  | Resolve this file's recipe relative paths (`@cd`, `file` targets) against its own directory when imported (see below)  |
+| `@pre command`             | Global pre-hook — runs before every recipe                                                                             |
+| `@post command`            | Global post-hook — runs after every recipe                                                                             |
+| `@before recipe command`   | Targeted pre-hook — runs before a specific recipe only                                                                 |
+| `@after recipe command`    | Targeted post-hook — runs after a specific recipe only                                                                 |
+| `@on_error command`        | Global error hook — runs if any recipe fails                                                                           |
+| `@on_error recipe: cmd`    | Targeted error hook — runs only if `recipe` fails (or use `@on_error` inside the recipe body)                          |
 
 ### @rooted
 
@@ -72,6 +73,8 @@ Placed immediately before a recipe definition (no blank lines between).
 | `@hidden`           | Hide from `jake --list` (same as `_` name prefix)            |
 | `@timeout duration` | Kill the recipe if it runs longer than `duration`            |
 | `@needs cmd...`     | Require commands to exist in PATH before running             |
+| `@cd path`          | Set initial working directory for this recipe                |
+| `@shell name`       | Set shell interpreter for this recipe (e.g., `bash`, `fish`) |
 
 ### @silent
 
@@ -146,53 +149,52 @@ Used inside recipe bodies.
 | ---------------------- | ------------------------------------------------------------------------------------ |
 | `@pre command`         | Run before this recipe's commands                                                    |
 | `@post command`        | Run after this recipe's commands (runs even if the recipe fails)                     |
+| `@on_error command`    | Run if this recipe fails                                                             |
+| `@require VAR...`      | Require environment variables to be set before running this recipe                   |
 | `@confirm "message"`   | Prompt for confirmation before continuing                                            |
 | `@needs cmd...`        | Require commands exist (same as recipe modifier, but scoped to this recipe body)     |
 | `@needs cmd "hint"`    | With installation hint shown if command is missing                                   |
 | `@needs cmd -> recipe` | With auto-install recipe that runs if command is missing                             |
-| `@cd path`             | Change working directory for all subsequent commands in this recipe                  |
+| `@cd path`             | Change working directory for subsequent commands in this recipe (sequential)         |
 | `@shell name`          | Use a different shell for all commands in this recipe (e.g., `bash`, `fish`, `pwsh`) |
-| `@ignore`              | Continue to the next command even if the previous command failed                     |
+| `@ignore [command]`    | Continue even if the command fails (standalone for next line, or inline command)     |
 | `@cache pattern...`    | Skip the recipe if none of the matched files have changed since last run             |
 | `@watch pattern...`    | Register additional file patterns to watch in `-w` mode                              |
-| `@timeout duration`    | Kill this recipe if it runs longer than the specified duration                       |
 | `@launch target`       | Open a file or URL with the OS-default app (`open` / `xdg-open` / `start`)           |
 
 ### @ignore
 
-Normally a failing command stops the recipe. `@ignore` marks the _next_ command as non-fatal. Place it on its own line, immediately before the command:
+Normally a failing command stops the recipe. `@ignore` marks either an inline command on the same line or the _next_ command line as non-fatal:
 
 ```jake
 task clean:
-    @ignore
-    rm -rf dist/             # ok if dist/ doesn't exist
-    @ignore
+    @ignore rm -rf dist/     # inline form
+    @ignore                  # standalone form (applies to next command)
     rm -rf node_modules/
     echo "Cleaned up"
 ```
 
-Putting the command on the same line as `@ignore` (e.g. `@ignore rm -rf dist/`) is a common mistake — the trailing text is treated as part of the directive and the command is silently dropped.
-
 ### @cd
 
-Changes the working directory for all subsequent commands in the recipe:
+As a recipe modifier (before the header), `@cd` sets the initial working directory for the recipe. Inside a recipe body, `@cd` runs sequentially and updates the working directory for all subsequent commands (and can be used multiple times):
 
 ```jake
-task build-frontend:
+task build-all:
     @cd frontend
-    npm install
-    npm run build
+    npm run build            # runs in frontend/
+    @cd backend
+    cargo build              # runs in backend/ (relative to project root)
 ```
 
 ### @shell
 
-Switches the shell used to execute commands. Useful for fish syntax or PowerShell:
+Switches the shell used to execute commands (can be placed before the recipe header or inside the body). Note that each command line runs in its own shell invocation — use trailing `\` line continuation for multi-line constructs:
 
 ```jake
+@shell fish
 task fish-example:
-    @shell fish
-    for f in *.ts
-        echo $f
+    for f in *.ts; \
+        echo $f; \
     end
 ```
 

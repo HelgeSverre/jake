@@ -107,8 +107,8 @@ task gha-summary:
     @end
 
 @desc "Generate cache key for GitHub Actions"
+@quiet
 task gha-cache-key:
-    @quiet
     echo "npm-$RUNNER_OS-$(shasum package-lock.json | cut -c1-8)"
 
 # === Health Checks ===

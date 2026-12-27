@@ -6,14 +6,14 @@ description: Using variables in your Jakefile.
 ## Defining Variables
 
 ```jake
-name = "Jake";
-version = "1.0.0";
-build_dir = "dist";
+name = "Jake"
+version = "1.0.0"
+build_dir = "dist"
 ```
 
 ## Using Variables
 
-Use `{{variable}}` syntax in commands:
+Use `{{variable}}` syntax in commands. To emit a literal `{{`, escape it with `\{{`:
 
 ```jake
 greeting = "Hello"
@@ -21,6 +21,7 @@ target = "World"
 
 task greet:
     echo "{{greeting}}, {{target}}!"
+    echo "Template syntax: \{{name}}"
 ```
 
 Output: `Hello, World!`
@@ -62,12 +63,11 @@ For `{{name}}`:
 1. Recipe parameters passed at the command line (`jake build env=prod` → `{{env}}` is `prod` for that run)
 2. Jakefile variables (`name = "..."` assignments)
 
-For `$NAME`:
+For `$NAME` (standard dotenv precedence):
 
-1. Variables set on the same shell command line (`PORT=9999 jake serve`)
+1. Variables inherited from the shell or set on the command line (`PORT=9999 jake serve`)
 2. `@export VAR=value` directives
 3. `.env` values loaded by `@dotenv`
-4. Variables inherited from the shell that started Jake
 
 ### Worked example
 
@@ -101,8 +101,7 @@ task serve:
     PORT={{APP_PORT}} my-server
 ```
 
-`@export VAR=value` passes `value` through to subprocesses verbatim — `{{...}}`
-inside an `@export` value is **not** expanded.
+`@export VAR = value` expands `$VAR`/`${VAR}` environment references (such as `@export PATH = $PATH:./bin`), while `{{...}}` inside an `@export` value is not expanded.
 
 ## Environment Variables
 
@@ -147,21 +146,27 @@ API_KEY="abc123!@#"
 # Empty values
 EMPTY_VAR=
 
-# Escape sequences
-MULTILINE=line1\nline2
+# Single-quoted values are strictly literal (no escape processing)
+LITERAL='raw\nvalue'
+
+# Escape sequences (in double-quoted or unquoted values)
+MULTILINE="line1\nline2"
 WINDOWS_PATH=C:\\Users\\Name
 ```
 
-Supported escapes: `\n`, `\t`, `\r`, `\\`, `\"`, `\'`, `\$`
+Supported escapes (double-quoted / unquoted): `\n`, `\t`, `\r`, `\\`, `\"`, `\'`, `\$`
 
 ## Requiring Variables
 
-Validate required environment variables:
+Validate required environment variables. Top-level `@require` applies globally to every recipe; place `@require` inside a recipe body to scope it to that recipe only:
 
 ```jake
-@require API_KEY DATABASE_URL
+# Global requirement
+@require DATABASE_URL
 
 task deploy:
+    # Recipe-scoped requirement
+    @require API_KEY
     echo "Deploying with $API_KEY"
 ```
 

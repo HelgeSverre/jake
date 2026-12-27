@@ -23,24 +23,24 @@ Recipes are prefixed: `deploy.production`, `deploy.staging`, etc. Use namespaced
 
 The same file can be imported under different prefixes; each prefix receives its own recipes and namespaced dependencies. Repeating an identical import in the same effective namespace is deduplicated. Imported global hooks run once per source file, including when that file is used under several aliases.
 
-**The prefix applies only to recipes, not variables.** Variables from the imported file are merged globally without any prefix. If the imported file defines `version = "1.0"`, that variable becomes available everywhere — and will override any existing `version` variable defined earlier.
+**The prefix applies to recipes, their aliases, `@needs -> install` recipes, and targeted hooks (`@before`, `@after`, `@on_error recipe:`), not variables.** Variables from the imported file are merged globally without any prefix. If the root Jakefile already defines a variable, it takes precedence over imported definitions (first definition wins).
 
 ## What Gets Merged
 
 When you import a file, Jake merges everything into the main Jakefile:
 
-| What                                          | Behavior                                          |
-| --------------------------------------------- | ------------------------------------------------- |
-| Recipes                                       | Merged; prefix applied if `as name` is used       |
-| Variables                                     | Merged globally, no prefix — last definition wins |
-| Directives (`@dotenv`, `@export`, `@require`) | Merged and applied globally                       |
-| Global hooks (`@pre`, `@post`, `@on_error`)   | Merged and apply to all recipes in the project    |
+| What                                                    | Behavior                                                          |
+| ------------------------------------------------------- | ----------------------------------------------------------------- |
+| Recipes, aliases, `@needs -> task`, and targeted hooks  | Merged; prefix applied if `as name` is used                       |
+| Variables                                               | Merged globally, no prefix — root overrides imports (first wins)  |
+| Directives (`@dotenv`, `@export`, `@require`)           | Merged and applied globally                                       |
+| Global hooks (`@pre`, `@post`, `@on_error`)             | Merged and apply to all recipes in the project                    |
 
-This means an imported file's `@dotenv`, `@export`, or `@pre` directives affect the entire project, not just the recipes in that file.
+This means an imported file's `@dotenv`, `@export`, `@require`, or `@pre` directives affect the entire project, not just the recipes in that file.
 
 ## Variable Collisions
 
-Because variables from imports are merged unnamespaced, name collisions are possible. If your main Jakefile and an imported file both define `port = "..."`, the last one loaded wins (imports are processed in order, so imports override main-file definitions that appear before the `@import` line, and main-file definitions that appear after will override the import).
+Because variables from imports are merged unnamespaced, name collisions are possible. If your main Jakefile and an imported file both define `port = "..."`, the root Jakefile's definition wins (and among imports, the first definition wins).
 
 If this is a concern, name variables with a prefix manually:
 

@@ -48,9 +48,11 @@ task migrate:
 **Timing and audit logs** — Record when tasks start and finish, useful in CI logs or for auditing long-running pipelines.
 
 ```jake
-@pre echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] Starting {{JAKE_RECIPE}}"
-@post echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] Finished {{JAKE_RECIPE}}"
+@pre echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] Starting {{name}}"
+@post echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] Finished {{name}} ({{status}})"
 ```
+
+Hook commands have access to built-in hook variables: `{{name}}` (recipe name), `{{status}}` (for post-hooks), and `{{error}}` (for error hooks).
 
 **Artifact cleanup** — Remove temp files or caches after a build, whether it succeeded or not.
 
@@ -117,6 +119,12 @@ For any recipe that runs, hooks fire in this order:
 ```jake
 @on_error echo "Build failed — check logs at ./build.log"
 @on_error notify "CI failure on {{BRANCH}}"
+```
+
+**Targeted** — top-level `@on_error <recipe>: <command>` runs only when that specific recipe fails:
+
+```jake
+@on_error deploy: ./scripts/rollback.sh --last
 ```
 
 **Recipe-local** — body-level `@on_error` inside a recipe runs only when that recipe fails:

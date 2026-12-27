@@ -2165,12 +2165,16 @@ file dist/bundle.js: src/**/*.ts
 # Recipe metadata
 @default                         # Set as default task
 @group groupname                 # Group in listings
+@desc "Description"              # Task description
+@alias alias1 alias2             # Aliases
 @quiet                           # Suppress command echo
 @silent                          # Suppress jake's own status lines for this recipe
-@platform linux macos             # Platform-specific
-task name | alias1 | alias2:     # Aliases
+@platform linux macos            # Platform-specific
+task name:
+    commands
+
 task _private:                   # Hidden from --list
-    @desc "Description"   # Task description
+    commands
 ```
 
 ### Command Directives

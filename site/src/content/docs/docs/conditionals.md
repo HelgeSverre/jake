@@ -47,14 +47,26 @@ task deploy:
 | `is_unix()`         | True if running on Unix-like OS (Linux, macOS, BSD) |
 | `is_platform(name)` | True if running on the specified platform           |
 
+## Boolean Operators
+
+Combine condition functions with `!` (NOT), `&&` (AND), `||` (OR), and parentheses `(...)`:
+
+```jake
+task deploy:
+    @if !env(CI) && (is_macos() || is_linux())
+        echo "Running local Unix deploy"
+    @end
+```
+
+Operator precedence (highest to lowest): `(...)`, `!`, `&&`, `||`.
+
 ## How Arguments Are Resolved
 
-`eq()`, `neq()`, and `exists()` all resolve their arguments before evaluating. The resolution order is:
+`eq()`, `neq()`, and `exists()` all resolve their arguments before evaluating. Quoted strings are **always literal** (never expanded). Unquoted arguments resolve in order:
 
-1. **`$VAR` or `${VAR}`** — looked up as an environment variable
-2. **`{{var}}`** — looked up as a Jake variable (from your Jakefile)
-3. **Plain identifier** — looked up as a Jake variable
-4. **Quoted string** — used as a literal value
+1. **`$VAR` or `${VAR}`** — looked up in the recipe's environment (including `@dotenv`, `@export`, and inherited shell variables)
+2. **`{{var}}`** — looked up as a Jake variable (from your Jakefile or recipe parameters)
+3. **Plain identifier** — looked up as a Jake variable (falling back to the literal text if not defined)
 
 ```jake
 env_var    = "staging"        # Jake variable
@@ -149,7 +161,7 @@ Note: `exists()` only handles a single whole-path variable reference (`exists({{
 
 ## Environment Variables
 
-`env(VAR)` is true if the variable is set and non-empty:
+`env(VAR)` is true if the variable is set and non-empty (including values loaded from `@dotenv`, set by `@export`, or inherited from the shell):
 
 ```jake
 task install:
@@ -263,7 +275,7 @@ task build:
 
 ## Error Behavior
 
-If a condition expression is malformed or uses an unknown function, Jake treats it as `false` and skips the block — no error is produced. If you see a block silently not executing, double-check the condition syntax.
+Malformed condition expressions, unknown condition functions, or trailing syntax errors fail the recipe with an explicit diagnostic error rather than silently evaluating to `false`.
 
 ## Nesting
 

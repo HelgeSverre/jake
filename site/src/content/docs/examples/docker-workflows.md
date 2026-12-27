@@ -186,8 +186,8 @@ task rollback:
 # === Utility ===
 
 @desc "Show current image version"
+@quiet
 task version:
-    @quiet
     docker images {{app_name}} --format "table {{.Repository}}\t{{.Tag}}\t{{.Size}}\t{{.CreatedSince}}"
 ```
 

@@ -77,8 +77,8 @@ task backup:
 
 @group backup
 @desc "List available backups"
+@quiet
 task backup-list:
-    @quiet
     ls -lah backups/*.sql.gz 2>/dev/null || echo "No backups found"
 
 @group backup

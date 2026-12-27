@@ -32,7 +32,7 @@ task build:  # This has no doc comment
     zig build
 ```
 
-For recipe descriptions, use `@desc` or `@desc` on the line immediately before the recipe definition:
+For recipe descriptions, use `@desc` on the line immediately before the recipe definition:
 
 ```jake
 @desc "Build the application"
@@ -82,8 +82,8 @@ Rules:
 ### Defining Variables
 
 ```jake
-name = "Jake";
-version = "1.0.0";
+name = "Jake"
+version = "1.0.0"
 ```
 
 ### Using Variables
@@ -152,11 +152,11 @@ and work as dependencies of other recipes.
 
 ### Simple Recipes
 
-No keyword, Make-like syntax:
+No keyword, Make-like syntax (also supports parameters and dependencies):
 
 ```jake
-build:
-    cargo build
+build target="debug":
+    cargo build --profile {{target}}
 
 test: [build]
     cargo test

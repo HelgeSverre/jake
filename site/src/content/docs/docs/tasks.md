@@ -21,13 +21,13 @@ task dev:
 
 ## Parameters
 
-Tasks support parameters with optional default values:
+Tasks (and simple recipes) support parameters with optional default values. Parameters without a default are **required** — use `param=""` if you want an optional empty default:
 
 ```jake
 task greet name="World":
     echo "Hello, {{name}}!"
 
-task deploy env="staging" version="latest":
+task deploy env version="latest":
     echo "Deploying {{version}} to {{env}}"
     ./deploy.sh {{env}} {{version}}
 ```
@@ -89,7 +89,7 @@ Arguments: a b c d
 
 ### Description
 
-Use `@desc` or `@desc` as recipe metadata immediately before the recipe definition:
+Use `@desc` as recipe metadata immediately before the recipe definition:
 
 ```jake
 @desc "Deploy application to production server"

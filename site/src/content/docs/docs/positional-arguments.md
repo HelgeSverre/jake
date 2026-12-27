@@ -21,7 +21,12 @@ Hello, World!
 ```
 
 Use `name=value` to bind a specific parameter; named values take precedence over
-positional arguments. An unfilled parameter expands to an empty string.
+positional arguments. Parameters without a default value are **required** —
+invoking the recipe without providing a value fails with an error. To allow an
+optional empty parameter, give it an explicit empty default (`task greet name="":`).
+
+Positional arguments apply only to the invoked target recipe, not to its
+dependencies.
 
 ## Basic Usage
 

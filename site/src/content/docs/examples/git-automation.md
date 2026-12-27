@@ -138,8 +138,8 @@ task hooks-uninstall:
 # === Utility ===
 
 @desc "Show detailed git status"
+@quiet
 task status:
-    @quiet
     echo "=== Branch ==="
     git branch --show-current
     echo ""
