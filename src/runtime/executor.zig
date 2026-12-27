@@ -16,6 +16,7 @@ const prompt_mod = @import("../output/prompt.zig");
 const functions = @import("functions.zig");
 const glob_mod = @import("../util/glob.zig");
 const color_mod = @import("../output/color.zig");
+const listing_mod = @import("../output/listing.zig");
 const context_mod = @import("context.zig");
 const RuntimeContext = context_mod.RuntimeContext;
 const Context = context_mod.Context;
@@ -43,15 +44,7 @@ pub const ExecuteError = error{
     Cancelled,
 };
 
-pub const ListOptions = struct {
-    show_all: bool = false,
-    external_filter: ?[]const u8 = null,
-    external_only: bool = false,
-    hide_externals: bool = false,
-    group: ?[]const u8 = null,
-    name_filter: ?[]const u8 = null,
-    recipe_type: ?[]const u8 = null,
-};
+pub const ListOptions = listing_mod.ListOptions;
 
 /// Executes recipes from a parsed Jakefile.
 pub const Executor = struct {
@@ -87,6 +80,7 @@ pub const Executor = struct {
     // Runtime state (not CLI flags)
     target_recipe_name: ?[]const u8 = null, // Top-level invoked recipe (positional_args apply only to this)
     current_recipe_name: ?[]const u8,
+    current_base_dir: ?[]const u8 = null, // @rooted module base_dir for current recipe
     current_shell: ?[]const u8, // Shell to use for current recipe (from @shell directive)
     current_working_dir: ?[]const u8, // Working directory for current recipe (from @cd directive)
     current_quiet: bool, // Suppress command output for current recipe (from @quiet directive)
@@ -549,7 +543,9 @@ pub const Executor = struct {
         return self.prompt.confirm(message);
     }
 
-    /// Execute @launch directive - open file/URL with platform-specific command
+    /// Execute @launch directive - open file/URL with platform-specific command.
+    /// Reaps the launcher child asynchronously so it never leaves zombies (POSIX)
+    /// or leaks process handles (Windows).
     fn executeLaunch(self: *Executor, target: []const u8) ExecuteError!void {
         const argv: []const []const u8 = switch (builtin.os.tag) {
             .macos => &[_][]const u8{ "open", target },
@@ -562,11 +558,25 @@ pub const Executor = struct {
         };
 
         var child = std.process.Child.init(argv, self.allocator);
+        child.stdin_behavior = .Ignore;
+        child.stdout_behavior = .Ignore;
+        child.stderr_behavior = .Ignore;
         child.spawn() catch |err| {
             self.print("{s}failed to launch '{s}': {s}\n", .{ self.color.errPrefix(), target, @errorName(err) });
             return ExecuteError.CommandFailed;
         };
-        // Don't wait - let the app run in background
+
+        const Reap = struct {
+            fn wait(proc: std.process.Child) void {
+                var mutable = proc;
+                _ = mutable.wait() catch {};
+            }
+        };
+        if (std.Thread.spawn(.{}, Reap.wait, .{child})) |reaper| {
+            reaper.detach();
+        } else |_| {
+            _ = child.wait() catch {};
+        }
     }
 
     /// Parse items from @each directive line.
@@ -675,9 +685,10 @@ pub const Executor = struct {
         return patterns.toOwnedSlice(self.allocator) catch &.{};
     }
 
-    /// Execute a loop body with the current item value
-    /// This handles nested directives like @if/@else/@end within @each loops
-    fn executeEachBody(self: *Executor, body: []const Recipe.Command, item: []const u8) ExecuteError!void {
+    /// Execute a loop body with the current item value.
+    /// Handles nested directives like @if/@else/@end and enforces @timeout inside @each.
+    fn executeEachBody(self: *Executor, body: []const Recipe.Command, item: []const u8, timeout_ctx: anytype) ExecuteError!void {
+        const has_timeout = comptime @TypeOf(timeout_ctx) != ?*anyopaque;
         const ConditionalState = struct {
             executing: bool,
             branch_taken: bool,
@@ -690,6 +701,11 @@ pub const Executor = struct {
 
         var i: usize = 0;
         while (i < body.len) : (i += 1) {
+            if (self.ctx.isCancelled()) return ExecuteError.Cancelled;
+            if (has_timeout and timeout_ctx.timeout_fired.load(.acquire)) {
+                return ExecuteError.CommandFailed;
+            }
+
             const cmd = body[i];
 
             // Expand {{item}} in the command line
@@ -799,7 +815,7 @@ pub const Executor = struct {
                     .line = expanded_line,
                     .directive = null,
                 };
-                try self.runCommand(modified_cmd);
+                try self.runCommandWithTimeout(modified_cmd, timeout_ctx);
             }
         }
     }
@@ -1074,8 +1090,13 @@ pub const Executor = struct {
     /// execution, and cache updates. Called by both sequential and parallel paths.
     pub fn executeRecipeBody(self: *Executor, name: []const u8, recipe: *const Recipe) ExecuteError!void {
         const previous_recipe_name = self.current_recipe_name;
+        const previous_base_dir = self.current_base_dir;
         self.current_recipe_name = name;
-        defer self.current_recipe_name = previous_recipe_name;
+        self.current_base_dir = if (recipe.origin) |origin| origin.base_dir else null;
+        defer {
+            self.current_recipe_name = previous_recipe_name;
+            self.current_base_dir = previous_base_dir;
+        }
         self.discardPendingCache();
         defer self.discardPendingCache();
 
@@ -1088,29 +1109,9 @@ pub const Executor = struct {
         }
         errdefer if (!self.ctx.dry_run) self.cache.invalidateRecipe(name);
 
-        self.hook_runner.dry_run = self.ctx.dry_run;
-        self.hook_runner.verbose = self.ctx.verbose and !(self.ctx.silent or recipe.silent);
-
-        var hook_context = HookContext{
-            .recipe_name = name,
-            .success = true,
-            .error_message = null,
-            .variables = &self.variables,
-            .cancellation_flag = self.ctx.cancellation_flag,
-        };
-
-        // Run pre-hooks (global and recipe-specific)
-        self.hook_runner.runPreHooks(recipe.pre_hooks, &hook_context) catch |err| {
-            self.print("{s}pre-hook failed: {s}\n", .{ self.color.errPrefix(), @errorName(err) });
-            return if (self.ctx.isCancelled()) ExecuteError.Cancelled else ExecuteError.CommandFailed;
-        };
-
-        // Set recipe-level shell and working directory
+        // Set recipe-level shell and working directory before hooks run so
+        // hooks in `@rooted` modules / `@cd` recipes inherit the right cwd.
         self.current_shell = recipe.shell;
-        // For `@rooted` imported modules, relative paths (including any `@cd`)
-        // resolve against the module's own directory. With no `@cd`, the child
-        // cwd is the module dir; with `@cd <dir>`, it is join(base_dir, dir).
-        // `allocated_wd` tracks any join we own so we can free it after the recipe.
         var allocated_wd: ?[]const u8 = null;
         defer if (allocated_wd) |w| self.allocator.free(w);
         self.current_working_dir = recipe.working_dir;
@@ -1129,6 +1130,27 @@ pub const Executor = struct {
                 }
             }
         }
+
+        self.hook_runner.dry_run = self.ctx.dry_run;
+        self.hook_runner.verbose = self.ctx.verbose and !(self.ctx.silent or recipe.silent);
+
+        var hook_context = HookContext{
+            .recipe_name = name,
+            .success = true,
+            .error_message = null,
+            .variables = &self.variables,
+            .cancellation_flag = self.ctx.cancellation_flag,
+            .cwd = self.current_working_dir,
+            .env = &self.environment,
+            .output_callback = self.ctx.output_callback,
+            .output_callback_ctx = self.ctx.output_callback_ctx,
+        };
+
+        // Run pre-hooks (global and recipe-specific)
+        self.hook_runner.runPreHooks(recipe.pre_hooks, &hook_context) catch |err| {
+            self.print("{s}pre-hook failed: {s}\n", .{ self.color.errPrefix(), @errorName(err) });
+            return if (self.ctx.isCancelled()) ExecuteError.Cancelled else ExecuteError.CommandFailed;
+        };
         // @silent implies @quiet: silence command echo too. A run-wide --silent
         // acts the same as @quiet on every recipe.
         self.current_silent = self.ctx.silent or recipe.silent;
@@ -1353,122 +1375,88 @@ pub const Executor = struct {
         return false;
     }
 
-    /// Get current OS as a string
     fn getCurrentOsString() []const u8 {
-        return switch (builtin.os.tag) {
-            .linux => "linux",
-            .macos => "macos",
-            .windows => "windows",
-            .freebsd => "freebsd",
-            .openbsd => "openbsd",
-            .netbsd => "netbsd",
-            .dragonfly => "dragonfly",
-            else => "unknown",
-        };
+        return system.currentOsString();
     }
 
-    /// Check if recipe should be skipped due to OS constraints
-    /// Returns true if recipe should be skipped, false if it should run
     fn shouldSkipForOs(recipe: *const Recipe) bool {
-        // If no only_os constraints, don't skip
-        if (recipe.only_os.len == 0) {
-            return false;
-        }
-
-        const current_os = getCurrentOsString();
-
-        // Check if current OS is in the allowed list
-        for (recipe.only_os) |allowed_os| {
-            if (std.mem.eql(u8, allowed_os, current_os)) {
-                return false; // Current OS is allowed, don't skip
-            }
-        }
-
-        // Current OS is not in the allowed list, skip
-        return true;
+        return system.shouldSkipForOs(recipe.only_os);
     }
 
-    /// Execute commands with timeout enforcement using a watchdog thread
-    /// The watchdog monitors time and kills the child process if timeout is exceeded
+    /// Execute commands with timeout enforcement using a monotonic watchdog thread.
+    /// Uses ResetEvent so fast commands wake the watchdog in microseconds instead
+    /// of waiting up to 50ms on thread join.
     fn executeCommandsWithTimeout(
         self: *Executor,
         cmds: []const Recipe.Command,
         recipe_name: []const u8,
         timeout_seconds: u64,
     ) ExecuteError!void {
-        // Context shared between main thread and watchdog, heap-allocated for safety
         const TimeoutContext = struct {
             stop_requested: std.atomic.Value(bool),
             timeout_fired: std.atomic.Value(bool),
-            /// Pid of the command currently running, or 0 for none.
-            ///
-            /// A pid, not a `*Child`: the `Child` is a stack local of
-            /// runCommandWithTimeout, which the command loop re-enters on the
-            /// same frame for every command in the recipe. A pointer published
-            /// here outlives the value it points at, and the watchdog would
-            /// then read `.id` out of a reinitialized frame (Child.init leaves
-            /// it undefined) and kill an arbitrary process group. Same reason
-            /// CancellationMonitor copies child.id by value - see waitForChild.
+            stop_event: std.Thread.ResetEvent = .{},
             current_pid: std.atomic.Value(i32),
-            deadline_ms: i64,
+            current_win_handle: std.atomic.Value(usize),
+            timeout_ns: u64,
 
-            fn init(deadline: i64) @This() {
+            fn init(timeout_ns: u64) @This() {
                 return .{
                     .stop_requested = std.atomic.Value(bool).init(false),
                     .timeout_fired = std.atomic.Value(bool).init(false),
                     .current_pid = std.atomic.Value(i32).init(0),
-                    .deadline_ms = deadline,
+                    .current_win_handle = std.atomic.Value(usize).init(0),
+                    .timeout_ns = timeout_ns,
                 };
             }
         };
 
         const WatchdogThread = struct {
             fn run(ctx: *TimeoutContext) void {
+                var timer = std.time.Timer.start() catch return;
                 while (!ctx.stop_requested.load(.acquire)) {
-                    const now = std.time.milliTimestamp();
-                    if (now >= ctx.deadline_ms) {
-                        // Timeout! Signal the child to terminate (don't wait - main thread does that)
+                    const elapsed = timer.read();
+                    if (elapsed >= ctx.timeout_ns) {
                         ctx.timeout_fired.store(true, .release);
-                        // Kills the shell's whole process group, so the
-                        // commands it spawned go too.
-                        signals.killTree(ctx.current_pid.load(.acquire), signals.sigkill);
+                        if (builtin.os.tag == .windows) {
+                            const raw = ctx.current_win_handle.load(.acquire);
+                            if (raw != 0) {
+                                const handle: std.os.windows.HANDLE = @ptrFromInt(raw);
+                                std.os.windows.TerminateProcess(handle, 1) catch {};
+                            }
+                        } else {
+                            signals.killTree(ctx.current_pid.load(.acquire), signals.sigkill);
+                        }
                         return;
                     }
-                    // Check every 50ms
-                    std.Thread.sleep(50 * std.time.ns_per_ms);
+                    const remaining = ctx.timeout_ns - elapsed;
+                    const wait_ns = @min(remaining, 50 * std.time.ns_per_ms);
+                    ctx.stop_event.timedWait(wait_ns) catch {};
                 }
             }
         };
 
-        // Calculate deadline
-        const start_time = std.time.milliTimestamp();
-        const deadline = start_time + @as(i64, @intCast(timeout_seconds * 1000));
+        const timeout_ns = std.math.mul(u64, timeout_seconds, std.time.ns_per_s) catch std.math.maxInt(u64);
 
-        // Allocate context on heap so it outlives this function if needed
         var ctx = self.allocator.create(TimeoutContext) catch {
-            // OOM - fall back to non-timeout execution
             return self.executeCommands(cmds);
         };
-        ctx.* = TimeoutContext.init(deadline);
+        ctx.* = TimeoutContext.init(timeout_ns);
         defer self.allocator.destroy(ctx);
 
-        // Start watchdog thread
         const watchdog = std.Thread.spawn(.{}, WatchdogThread.run, .{ctx}) catch {
-            // Can't spawn watchdog - fall back to non-timeout execution
             return self.executeCommands(cmds);
         };
 
-        // Execute commands, checking for timeout after each.
         const result = if (ctx.timeout_fired.load(.acquire))
             ExecuteError.CommandFailed
         else
             self.executeCommandsCore(cmds, ctx);
 
-        // Signal watchdog to stop and wait for it
         ctx.stop_requested.store(true, .release);
+        ctx.stop_event.set();
         watchdog.join();
 
-        // Only report a timeout if the watchdog actually observed the deadline.
         if (ctx.timeout_fired.load(.acquire) and result == ExecuteError.CommandFailed) {
             self.print("{s}Recipe '{s}' exceeded timeout of {d}s\n", .{
                 self.color.errPrefix(),
@@ -1694,9 +1682,7 @@ pub const Executor = struct {
                             continue;
                         }
                         const expanded_line = self.expandJakeVariables(cmd.line) catch cmd.line;
-                        if (expanded_line.ptr != cmd.line.ptr) {
-                            self.expanded_strings.append(self.allocator, expanded_line) catch return ExecuteError.OutOfMemory;
-                        }
+                        defer if (expanded_line.ptr != cmd.line.ptr) self.allocator.free(expanded_line);
                         const items = self.parseEachItems(expanded_line);
                         defer self.allocator.free(items);
                         var depth: usize = 1;
@@ -1721,7 +1707,7 @@ pub const Executor = struct {
                         }
                         for (items) |item| {
                             self.variables.put("item", item) catch {};
-                            try self.executeEachBody(loop_body, item);
+                            try self.executeEachBody(loop_body, item, timeout_ctx);
                         }
                         i = end_idx;
                         continue;
@@ -1736,7 +1722,9 @@ pub const Executor = struct {
                         } };
                         var is_stale = false;
                         for (patterns) |pattern| {
-                            if (self.cache.isScopedPatternStale(cache_scope, pattern) catch true) {
+                            const resolved = self.resolveBaseDirPath(pattern) catch return ExecuteError.OutOfMemory;
+                            defer if (resolved.owned) self.allocator.free(resolved.path);
+                            if (self.cache.isScopedPatternStale(cache_scope, resolved.path) catch true) {
                                 is_stale = true;
                                 break;
                             }
@@ -1755,7 +1743,11 @@ pub const Executor = struct {
                             // success fence so a later command/hook cannot certify
                             // a failed recipe as cached.
                             if (!self.ctx.dry_run) {
-                                for (patterns) |pattern| try self.stageCachePattern(cache_scope, pattern);
+                                for (patterns) |pattern| {
+                                    const resolved = self.resolveBaseDirPath(pattern) catch return ExecuteError.OutOfMemory;
+                                    defer if (resolved.owned) self.allocator.free(resolved.path);
+                                    try self.stageCachePattern(cache_scope, resolved.path);
+                                }
                                 self.cache.invalidateScope(cache_scope);
                             }
                             try self.runCommandWithTimeout(cmds[i], timeout_ctx);
@@ -1784,7 +1776,7 @@ pub const Executor = struct {
                             target = std.mem.trimLeft(u8, target[6..], " \t");
                         }
                         const expanded_target = try self.expandJakeVariables(target);
-                        try self.expanded_strings.append(self.allocator, expanded_target);
+                        defer if (expanded_target.ptr != target.ptr) self.allocator.free(expanded_target);
                         if (self.ctx.dry_run) {
                             // v4 format: muted color for dry-run details
                             self.print("     {s}@launch {s}{s}\n", .{ self.color.muted(), expanded_target, self.color.reset() });
@@ -1822,6 +1814,16 @@ pub const Executor = struct {
         }
     }
 
+    fn resolveBaseDirPath(self: *Executor, path: []const u8) !ResolvedPath {
+        if (self.current_base_dir) |base_dir| {
+            if (!std.fs.path.isAbsolute(path)) {
+                const joined = try std.fs.path.join(self.allocator, &[_][]const u8{ base_dir, path });
+                return .{ .path = joined, .owned = true };
+            }
+        }
+        return .{ .path = path, .owned = false };
+    }
+
     /// Run a single command with optional timeout context for child process tracking
     fn runCommandWithTimeout(self: *Executor, cmd: Recipe.Command, timeout_ctx: anytype) ExecuteError!void {
         const has_timeout = comptime @TypeOf(timeout_ctx) != ?*anyopaque;
@@ -1830,17 +1832,14 @@ pub const Executor = struct {
         // single normalized command before any expansion, so expansions, dry-run
         // display, and the shell all see the same text.
         const normalized = normalizeLineContinuations(self.allocator, cmd.line) catch return ExecuteError.OutOfMemory;
-        if (normalized.ptr != cmd.line.ptr) {
-            self.expanded_strings.append(self.allocator, normalized) catch return ExecuteError.OutOfMemory;
-        }
+        defer if (normalized.ptr != cmd.line.ptr) self.allocator.free(normalized);
 
         // Expand {{var}} Jake variables & built-in functions.
         // Leave $VAR / ${VAR} untouched for the shell (passed via child.env_map)
         // so single-quoted '$HOME', \$HOME, and ${VAR:-default} work natively (D4).
-        var line = self.expandJakeVariables(normalized) catch normalized;
-        if (line.ptr != normalized.ptr) {
-            self.expanded_strings.append(self.allocator, line) catch return ExecuteError.OutOfMemory;
-        }
+        const expanded_line = self.expandJakeVariables(normalized) catch normalized;
+        defer if (expanded_line.ptr != normalized.ptr) self.allocator.free(expanded_line);
+        var line = expanded_line;
 
         // Check for @ prefix to suppress command echo
         const trimmed = std.mem.trimLeft(u8, line, " \t");
@@ -1927,9 +1926,13 @@ pub const Executor = struct {
             self.emitCommandStart(line);
         }
 
-        // Register child with timeout context so watchdog can kill it
+        // Register child with timeout context so watchdog can kill it (POSIX & Windows)
         if (has_timeout) {
-            timeout_ctx.current_pid.store(if (builtin.os.tag == .windows) 0 else @intCast(child.id), .release);
+            if (builtin.os.tag == .windows) {
+                timeout_ctx.current_win_handle.store(@intFromPtr(child.id), .release);
+            } else {
+                timeout_ctx.current_pid.store(@intCast(child.id), .release);
+            }
         }
 
         var output_drains = self.startChildOutputDrains(&child);
@@ -1942,19 +1945,19 @@ pub const Executor = struct {
             }
             if (has_timeout) {
                 timeout_ctx.current_pid.store(0, .release);
+                timeout_ctx.current_win_handle.store(0, .release);
             }
             self.print("{s}failed to wait: {s}\n", .{ self.color.errPrefix(), @errorName(err) });
             return ExecuteError.CommandFailed;
         };
 
-        // Clear child PID
+        // Clear child PID / handle
         if (self.ctx.current_child_pid) |pid_atomic| {
             pid_atomic.store(0, .release);
         }
-
-        // Clear child from context
         if (has_timeout) {
             timeout_ctx.current_pid.store(0, .release);
+            timeout_ctx.current_win_handle.store(0, .release);
         }
 
         if (self.ctx.isCancelled()) {
@@ -2195,9 +2198,12 @@ pub const Executor = struct {
 
         _ = recipe_name; // Used for context, but tool uses original_name
 
-        // Spawn the external process
+        // Spawn the external process with Jake's configured environment (@dotenv / @export)
         var child = std.process.Child.init(argv.items, self.allocator);
         child.cwd = external_cwd;
+        var env_map = self.environment.buildEnvMap(self.allocator) catch return ExecuteError.OutOfMemory;
+        defer env_map.deinit();
+        child.env_map = &env_map;
 
         if (self.ctx.current_child_pid != null or self.ctx.cancellation_flag != null) {
             if (builtin.os.tag != .windows and builtin.os.tag != .wasi) {
@@ -2360,8 +2366,8 @@ pub const Executor = struct {
                     } else if (std.mem.indexOfScalar(u8, var_name, '(') != null) {
                         // Function call: {{func(arg)}}
                         if (functions.evaluate(self.allocator, var_name, &self.variables)) |func_result| {
+                            defer self.allocator.free(func_result);
                             try result.appendSlice(self.allocator, func_result);
-                            try self.expanded_strings.append(self.allocator, func_result);
                         } else |_| {
                             // Function failed, keep original
                             try result.appendSlice(self.allocator, line[i .. end + 2]);
@@ -2401,21 +2407,19 @@ pub const Executor = struct {
     ///         "   Total time: X.XXs"
     fn printExecutionSummary(self: *Executor) void {
         const stderr = compat.getStdErr();
-        const total_time_ns = std.time.nanoTimestamp() - self.exec_start_time;
-        const total_time_ms = @divFloor(total_time_ns, 1_000_000);
+        const total_time_ns = @max(@as(i128, 0), std.time.nanoTimestamp() - self.exec_start_time);
+        const total_time_ms: u64 = @intCast(@divFloor(total_time_ns, 1_000_000));
         const total_time_s = @as(f64, @floatFromInt(total_time_ms)) / 1000.0;
         const suppressed = self.suppress_summary;
 
         // Don't print summary in dry-run mode or if no tasks ran
         if (self.ctx.dry_run) {
-            // Print dry-run summary
             const total = self.tasks_run + self.tasks_failed;
             if (total > 0) {
-                self.emitExecutionSummary(total, 0, @intCast(total_time_ms));
+                self.emitExecutionSummary(total, 0, total_time_ms);
                 if (!suppressed) {
-                    stderr.writeAll("\n") catch {};
                     var buf: [128]u8 = undefined;
-                    const msg = std.fmt.bufPrint(&buf, "   {d} task{s} would run\n", .{ total, if (total == 1) "" else "s" }) catch return;
+                    const msg = std.fmt.bufPrint(&buf, "\n   {d} task{s} would run\n", .{ total, if (total == 1) "" else "s" }) catch return;
                     stderr.writeAll(msg) catch {};
                 }
             }
@@ -2425,45 +2429,35 @@ pub const Executor = struct {
         const total_tasks = self.tasks_run + self.tasks_failed;
         if (total_tasks == 0) return;
 
-        // Success chrome is skipped under --silent/@silent; failure chrome is
-        // always kept. The web-UI event is emitted either way.
         if (self.tasks_failed == 0 and suppressed) {
-            self.emitExecutionSummary(total_tasks, self.tasks_failed, @intCast(total_time_ms));
+            self.emitExecutionSummary(total_tasks, self.tasks_failed, total_time_ms);
             return;
         }
 
-        stderr.writeAll("\n") catch {};
+        var buf: [256]u8 = undefined;
+        const msg = if (self.tasks_failed > 0)
+            std.fmt.bufPrint(&buf, "\n   {s}Failed to run {d} task{s}{s}\n   {s}Total time: {d:.2}s{s}\n", .{
+                self.color.errorRed(),
+                self.tasks_failed,
+                if (self.tasks_failed == 1) "" else "s",
+                self.color.reset(),
+                self.color.muted(),
+                total_time_s,
+                self.color.reset(),
+            }) catch return
+        else
+            std.fmt.bufPrint(&buf, "\n   {s}Successfully ran {d} task{s}{s}\n   {s}Total time: {d:.2}s{s}\n", .{
+                self.color.successGreen(),
+                self.tasks_run,
+                if (self.tasks_run == 1) "" else "s",
+                self.color.reset(),
+                self.color.muted(),
+                total_time_s,
+                self.color.reset(),
+            }) catch return;
+        stderr.writeAll(msg) catch {};
 
-        if (self.tasks_failed > 0) {
-            // Failure summary
-            stderr.writeAll("   ") catch {};
-            stderr.writeAll(self.color.errorRed()) catch {};
-            var buf: [128]u8 = undefined;
-            const msg = std.fmt.bufPrint(&buf, "Failed to run {d} task{s}", .{ self.tasks_failed, if (self.tasks_failed == 1) "" else "s" }) catch return;
-            stderr.writeAll(msg) catch {};
-            stderr.writeAll(self.color.reset()) catch {};
-            stderr.writeAll("\n") catch {};
-        } else {
-            // Success summary
-            stderr.writeAll("   ") catch {};
-            stderr.writeAll(self.color.successGreen()) catch {};
-            var buf: [128]u8 = undefined;
-            const msg = std.fmt.bufPrint(&buf, "Successfully ran {d} task{s}", .{ self.tasks_run, if (self.tasks_run == 1) "" else "s" }) catch return;
-            stderr.writeAll(msg) catch {};
-            stderr.writeAll(self.color.reset()) catch {};
-            stderr.writeAll("\n") catch {};
-        }
-
-        // Total time
-        stderr.writeAll("   ") catch {};
-        stderr.writeAll(self.color.muted()) catch {};
-        var time_buf: [64]u8 = undefined;
-        const time_msg = std.fmt.bufPrint(&time_buf, "Total time: {d:.2}s", .{total_time_s}) catch return;
-        stderr.writeAll(time_msg) catch {};
-        stderr.writeAll(self.color.reset()) catch {};
-        stderr.writeAll("\n") catch {};
-
-        self.emitExecutionSummary(total_tasks, self.tasks_failed, @intCast(total_time_ms));
+        self.emitExecutionSummary(total_tasks, self.tasks_failed, total_time_ms);
     }
 
     fn emitTaskStart(self: *Executor, recipe: *const Recipe) void {
@@ -2520,827 +2514,69 @@ pub const Executor = struct {
         self.printCompletionStatusWithDuration(name, success, duration_ns);
     }
 
-    /// Print completion status with pre-computed duration (for use with spinner)
+    /// Print completion status with pre-computed duration (buffered single write)
     fn printCompletionStatusWithDuration(self: *Executor, name: []const u8, success: bool, duration_ns: i128) void {
-        const duration_ms = @divFloor(duration_ns, 1_000_000);
+        const clamped_ns = @max(@as(i128, 0), duration_ns);
+        const duration_ms = @divFloor(clamped_ns, 1_000_000);
         const duration_s = @as(f64, @floatFromInt(duration_ms)) / 1000.0;
 
-        // v4 format: "   ✓ name     1.82s" with 3-space indent
-        const stderr = compat.getStdErr();
-        var buf: [32]u8 = undefined;
-        const duration_str = std.fmt.bufPrint(&buf, "{d:.2}s", .{duration_s}) catch "?s";
+        const color_code = if (success) self.color.successGreen() else self.color.errorRed();
+        const symbol = if (success) color_mod.symbols.success else color_mod.symbols.failure;
 
-        if (success) {
-            stderr.writeAll("   ") catch {};
-            stderr.writeAll(self.color.successGreen()) catch {};
-            stderr.writeAll(color_mod.symbols.success) catch {};
-            stderr.writeAll(self.color.reset()) catch {};
-            stderr.writeAll(" ") catch {};
-            stderr.writeAll(name) catch {};
-            stderr.writeAll("     ") catch {};
-            stderr.writeAll(self.color.muted()) catch {};
-            stderr.writeAll(duration_str) catch {};
-            stderr.writeAll(self.color.reset()) catch {};
-            stderr.writeAll("\n") catch {};
-        } else {
-            stderr.writeAll("   ") catch {};
-            stderr.writeAll(self.color.errorRed()) catch {};
-            stderr.writeAll(color_mod.symbols.failure) catch {};
-            stderr.writeAll(self.color.reset()) catch {};
-            stderr.writeAll(" ") catch {};
-            stderr.writeAll(name) catch {};
-            stderr.writeAll("     ") catch {};
-            stderr.writeAll(self.color.muted()) catch {};
-            stderr.writeAll(duration_str) catch {};
-            stderr.writeAll(self.color.reset()) catch {};
-            stderr.writeAll("\n") catch {};
-        }
+        var buf: [512]u8 = undefined;
+        const msg = std.fmt.bufPrint(&buf, "   {s}{s}{s} {s}     {s}{d:.2}s{s}\n", .{
+            color_code,
+            symbol,
+            self.color.reset(),
+            name,
+            self.color.muted(),
+            duration_s,
+            self.color.reset(),
+        }) catch return;
+        compat.getStdErr().writeAll(msg) catch {};
     }
 
-    fn getExternalKind(recipe: *const Recipe) ?parser.RecipeOrigin.ExternalKind {
-        if (recipe.origin) |origin| {
-            return origin.external_kind;
-        }
-        return null;
-    }
-
-    fn externalKindName(kind: parser.RecipeOrigin.ExternalKind) []const u8 {
-        return switch (kind) {
-            .makefile => "make",
-            .justfile => "just",
-        };
-    }
-
-    fn matchesNameFilter(recipe: *const Recipe, pattern: []const u8) bool {
-        if (glob_mod.match(pattern, recipe.name)) return true;
-        for (recipe.aliases) |alias| {
-            if (glob_mod.match(pattern, alias)) return true;
-        }
-        return false;
-    }
-
-    /// Whether a `--filter` pattern still carries glob metacharacters. A pattern
-    /// that reaches Jake with no `*`/`?`/`[` is the fingerprint of a shell having
-    /// already expanded (and consumed) the glob before exec — see the empty-match
-    /// hint in `listRecipes`.
-    fn hasGlobMeta(pattern: []const u8) bool {
-        for (pattern) |c| {
-            switch (c) {
-                '*', '?', '[' => return true,
-                else => {},
-            }
-        }
-        return false;
-    }
-
-    fn matchesTypeFilter(recipe: *const Recipe, external_kind: ?parser.RecipeOrigin.ExternalKind, recipe_type: []const u8) bool {
-        if (std.mem.eql(u8, recipe_type, "external")) {
-            return external_kind != null;
-        }
-        if (external_kind != null) return false;
-        return switch (recipe.kind) {
-            .task => std.mem.eql(u8, recipe_type, "task"),
-            .file => std.mem.eql(u8, recipe_type, "file"),
-            .simple => std.mem.eql(u8, recipe_type, "simple"),
-        };
-    }
-
-    /// Whether a recipe is hidden from the default listing. Private recipes
-    /// (`@hidden` or leading underscore) are always hidden; `file` recipes are
-    /// build artifacts rather than user-facing commands, so they're hidden too
-    /// unless the user explicitly asks for them via a `type=file` filter.
-    /// `--show-all` reveals both, surfacing them in the "(hidden)" section.
-    fn hiddenFromList(recipe: *const Recipe, options: ListOptions) bool {
-        if (recipe.isPrivate()) return true;
-        if (recipe.kind == .file) {
-            const wants_file = if (options.recipe_type) |t| std.mem.eql(u8, t, "file") else false;
-            return !wants_file;
-        }
-        return false;
-    }
-
-    fn matchesListOptions(_: *Executor, recipe: *const Recipe, options: ListOptions) bool {
-        const external_kind = getExternalKind(recipe);
-
-        if (!options.show_all and hiddenFromList(recipe, options)) return false;
-
-        if (external_kind) |kind| {
-            if (options.hide_externals) return false;
-            if (options.external_filter) |filter| {
-                if (!std.mem.eql(u8, filter, externalKindName(kind))) return false;
-            }
-        } else {
-            if (options.external_only) return false;
-        }
-
-        if (options.group) |group_name| {
-            if (recipe.group == null or !std.mem.eql(u8, recipe.group.?, group_name)) {
-                return false;
-            }
-        }
-
-        if (options.name_filter) |pattern| {
-            if (!matchesNameFilter(recipe, pattern)) return false;
-        }
-
-        if (options.recipe_type) |recipe_type| {
-            if (!matchesTypeFilter(recipe, external_kind, recipe_type)) return false;
-        }
-
-        return true;
+    pub fn hasGlobMeta(pattern: []const u8) bool {
+        return listing_mod.hasGlobMeta(pattern);
     }
 
     fn collectListedRecipes(self: *Executor, options: ListOptions) !std.ArrayListUnmanaged(*const Recipe) {
-        var recipes: std.ArrayListUnmanaged(*const Recipe) = .{};
-        errdefer recipes.deinit(self.allocator);
-
-        for (self.jakefile.recipes) |*recipe| {
-            if (!self.matchesListOptions(recipe, options)) continue;
-            try recipes.append(self.allocator, recipe);
-        }
-
-        return recipes;
-    }
-
-    fn collectGroupNames(self: *Executor, recipes: []const *const Recipe) !std.ArrayListUnmanaged([]const u8) {
-        var unique_groups = std.StringHashMap(void).init(self.allocator);
-        defer unique_groups.deinit();
-
-        for (recipes) |recipe| {
-            if (recipe.group) |group_name| {
-                try unique_groups.put(group_name, {});
-            }
-        }
-
-        var group_names: std.ArrayListUnmanaged([]const u8) = .{};
-        errdefer group_names.deinit(self.allocator);
-
-        var it = unique_groups.keyIterator();
-        while (it.next()) |key| {
-            try group_names.append(self.allocator, key.*);
-        }
-
-        std.mem.sort([]const u8, group_names.items, {}, struct {
-            fn lessThan(_: void, a: []const u8, b: []const u8) bool {
-                return std.mem.lessThan(u8, a, b);
-            }
-        }.lessThan);
-
-        return group_names;
-    }
-
-    fn writeJsonValue(self: *Executor, value: anytype) !void {
-        const stdout = compat.getStdOut();
-        var out: std.io.Writer.Allocating = .init(self.allocator);
-        defer out.deinit();
-        try std.json.Stringify.value(value, .{}, &out.writer);
-        try stdout.writeAll(out.written());
-        try stdout.writeAll("\n");
+        return listing_mod.collectListedRecipes(self.allocator, self.jakefile, options);
     }
 
     /// List all available recipes in the human-readable CLI format.
-    // TODO: Highlight the default recipe in the list output (e.g., with a star or "default" label).
-    // Currently `jake --verbose` runs the default but `-> build` appears first because it's a
-    // dependency, which can confuse users into thinking `build` is the target instead of `all`.
     pub fn listRecipes(self: *Executor, options: ListOptions) !void {
-        const stdout = compat.getStdOut();
-        var filtered = try self.collectListedRecipes(options);
-        defer filtered.deinit(self.allocator);
-
-        var out: std.ArrayListUnmanaged(u8) = .empty;
-        defer out.deinit(self.allocator);
-        try out.ensureTotalCapacity(self.allocator, filtered.items.len * 64 + 256);
-
-        const external_type_only = if (options.recipe_type) |recipe_type|
-            std.mem.eql(u8, recipe_type, "external")
-        else
-            false;
-
-        if (!options.external_only and !external_type_only) {
-            var recipe_count: usize = 0;
-            var unique_groups = std.StringHashMap(void).init(self.allocator);
-            defer unique_groups.deinit();
-
-            for (filtered.items) |recipe| {
-                if (getExternalKind(recipe) != null) continue;
-                recipe_count += 1;
-                if (recipe.group) |group_name| {
-                    try unique_groups.put(group_name, {});
-                }
-            }
-            const group_count = unique_groups.count();
-
-            try out.appendSlice(self.allocator, self.color.jakeRose());
-            try out.appendSlice(self.allocator, color_mod.symbols.logo);
-            try out.appendSlice(self.allocator, self.color.reset());
-            try out.appendSlice(self.allocator, " ");
-            try out.appendSlice(self.allocator, self.color.bold());
-            try out.appendSlice(self.allocator, "jake");
-            try out.appendSlice(self.allocator, self.color.reset());
-            try out.appendSlice(self.allocator, " ");
-            try out.appendSlice(self.allocator, self.color.muted());
-            var header_buf: [64]u8 = undefined;
-            const header_msg = std.fmt.bufPrint(&header_buf, "{d} recipes", .{recipe_count}) catch "recipes";
-            try out.appendSlice(self.allocator, header_msg);
-            if (group_count > 0) {
-                var group_buf: [32]u8 = undefined;
-                const group_msg = std.fmt.bufPrint(&group_buf, " • {d} groups", .{group_count}) catch "";
-                try out.appendSlice(self.allocator, group_msg);
-            }
-            try out.appendSlice(self.allocator, self.color.reset());
-            try out.appendSlice(self.allocator, "\n");
-        }
-
-        var make_recipes: std.ArrayListUnmanaged(*const Recipe) = .{};
-        defer make_recipes.deinit(self.allocator);
-        var just_recipes: std.ArrayListUnmanaged(*const Recipe) = .{};
-        defer just_recipes.deinit(self.allocator);
-        var make_source_file: ?[]const u8 = null;
-        var just_source_file: ?[]const u8 = null;
-
-        var groups = std.StringHashMap(std.ArrayListUnmanaged(*const Recipe)).init(self.allocator);
-        defer {
-            var it = groups.valueIterator();
-            while (it.next()) |list| {
-                list.deinit(self.allocator);
-            }
-            groups.deinit();
-        }
-
-        var ungrouped: std.ArrayListUnmanaged(*const Recipe) = .{};
-        defer ungrouped.deinit(self.allocator);
-
-        var hidden: std.ArrayListUnmanaged(*const Recipe) = .{};
-        defer hidden.deinit(self.allocator);
-
-        for (filtered.items) |recipe| {
-            if (getExternalKind(recipe)) |kind| {
-                switch (kind) {
-                    .makefile => {
-                        try make_recipes.append(self.allocator, recipe);
-                        if (make_source_file == null and recipe.origin != null) {
-                            make_source_file = recipe.origin.?.source_file;
-                        }
-                    },
-                    .justfile => {
-                        try just_recipes.append(self.allocator, recipe);
-                        if (just_source_file == null and recipe.origin != null) {
-                            just_source_file = recipe.origin.?.source_file;
-                        }
-                    },
-                }
-                continue;
-            }
-
-            if (hiddenFromList(recipe, options)) {
-                try hidden.append(self.allocator, recipe);
-                continue;
-            }
-
-            if (recipe.group) |group_name| {
-                const gop = try groups.getOrPut(group_name);
-                if (!gop.found_existing) {
-                    gop.value_ptr.* = .{};
-                }
-                try gop.value_ptr.append(self.allocator, recipe);
-            } else {
-                try ungrouped.append(self.allocator, recipe);
-            }
-        }
-
-        var group_names = try self.collectGroupNames(filtered.items);
-        defer group_names.deinit(self.allocator);
-
-        for (group_names.items) |group_name| {
-            if (groups.get(group_name)) |recipes| {
-                try out.appendSlice(self.allocator, "\n");
-                try out.appendSlice(self.allocator, self.color.bold());
-                try out.appendSlice(self.allocator, group_name);
-                try out.appendSlice(self.allocator, self.color.reset());
-                try out.appendSlice(self.allocator, "\n");
-
-                for (recipes.items) |recipe| {
-                    try self.appendRecipeLine(&out, recipe);
-                }
-            }
-        }
-
-        if (ungrouped.items.len > 0) {
-            if (group_names.items.len > 0) {
-                try out.appendSlice(self.allocator, "\n");
-            }
-            for (ungrouped.items) |recipe| {
-                try self.appendRecipeLine(&out, recipe);
-            }
-        }
-
-        if (hidden.items.len > 0) {
-            try out.appendSlice(self.allocator, "\n");
-            try out.appendSlice(self.allocator, self.color.muted());
-            try out.appendSlice(self.allocator, "(hidden):");
-            try out.appendSlice(self.allocator, self.color.reset());
-            try out.appendSlice(self.allocator, "\n");
-            for (hidden.items) |recipe| {
-                try self.appendRecipeLine(&out, recipe);
-            }
-        }
-
-        if (make_recipes.items.len > 0) {
-            try out.appendSlice(self.allocator, "\n");
-            try out.appendSlice(self.allocator, self.color.bold());
-            try out.appendSlice(self.allocator, "make:");
-            try out.appendSlice(self.allocator, self.color.reset());
-            try out.appendSlice(self.allocator, "  ");
-            try out.appendSlice(self.allocator, self.color.muted());
-            try out.appendSlice(self.allocator, "Makefile targets from ./");
-            try out.appendSlice(self.allocator, make_source_file orelse "Makefile");
-            try out.appendSlice(self.allocator, self.color.reset());
-            try out.appendSlice(self.allocator, "\n");
-            for (make_recipes.items) |recipe| {
-                try self.appendRecipeLine(&out, recipe);
-            }
-        }
-
-        if (just_recipes.items.len > 0) {
-            try out.appendSlice(self.allocator, "\n");
-            try out.appendSlice(self.allocator, self.color.bold());
-            try out.appendSlice(self.allocator, "just:");
-            try out.appendSlice(self.allocator, self.color.reset());
-            try out.appendSlice(self.allocator, "  ");
-            try out.appendSlice(self.allocator, self.color.muted());
-            try out.appendSlice(self.allocator, "Justfile recipes from ./");
-            try out.appendSlice(self.allocator, just_source_file orelse "justfile");
-            try out.appendSlice(self.allocator, self.color.reset());
-            try out.appendSlice(self.allocator, "\n");
-            for (just_recipes.items) |recipe| {
-                try self.appendRecipeLine(&out, recipe);
-            }
-        }
-
-        // When `--filter` matches nothing and the pattern arrives with no glob
-        // metacharacters, the shell most likely expanded an unquoted glob before
-        // Jake ran (e.g. `opencode*` → `opencode-sema`). Nudge toward quoting.
-        if (options.name_filter) |pattern| {
-            if (filtered.items.len == 0 and !hasGlobMeta(pattern)) {
-                try out.appendSlice(self.allocator, "\n");
-                try out.appendSlice(self.allocator, self.color.muted());
-                try out.appendSlice(self.allocator, "No recipe matched --filter '");
-                try out.appendSlice(self.allocator, pattern);
-                try out.appendSlice(self.allocator, "'.\n");
-                try out.appendSlice(self.allocator, "  If you passed an unquoted glob (e.g. 'name*'), your shell may have\n");
-                try out.appendSlice(self.allocator, "  expanded it before Jake ran. Quote the pattern to prevent that:\n");
-                try out.appendSlice(self.allocator, "      jake --filter 'name*'\n");
-                try out.appendSlice(self.allocator, self.color.reset());
-            }
-        }
-
-        stdout.writeAll(out.items) catch {};
+        return listing_mod.listRecipes(self.allocator, self.jakefile, self.color, options);
     }
 
     pub fn printShort(self: *Executor, options: ListOptions) !void {
-        const stdout = compat.getStdOut();
-        var filtered = try self.collectListedRecipes(options);
-        defer filtered.deinit(self.allocator);
-
-        var out: std.ArrayListUnmanaged(u8) = .empty;
-        defer out.deinit(self.allocator);
-        try out.ensureTotalCapacity(self.allocator, filtered.items.len * 20);
-
-        for (filtered.items) |recipe| {
-            try out.appendSlice(self.allocator, recipe.name);
-            try out.append(self.allocator, '\n');
-        }
-        try stdout.writeAll(out.items);
+        return listing_mod.printShort(self.allocator, self.jakefile, options);
     }
 
-    /// Print space-separated recipe names (for shell completion/scripting)
+    /// Print space-separated recipe names (for shell completion/scripting).
     pub fn printSummary(self: *Executor, options: ListOptions) !void {
-        const stdout = compat.getStdOut();
-        var filtered = try self.collectListedRecipes(options);
-        defer filtered.deinit(self.allocator);
-
-        var out: std.ArrayListUnmanaged(u8) = .empty;
-        defer out.deinit(self.allocator);
-        try out.ensureTotalCapacity(self.allocator, filtered.items.len * 20 + 1);
-
-        for (filtered.items, 0..) |recipe, idx| {
-            if (idx > 0) {
-                try out.append(self.allocator, ' ');
-            }
-            try out.appendSlice(self.allocator, recipe.name);
-        }
-        try out.append(self.allocator, '\n');
-        try stdout.writeAll(out.items);
+        return listing_mod.printSummary(self.allocator, self.jakefile, options);
     }
 
     pub fn printGroups(self: *Executor, options: ListOptions) !void {
-        const stdout = compat.getStdOut();
-        var filtered = try self.collectListedRecipes(options);
-        defer filtered.deinit(self.allocator);
-
-        var group_names = try self.collectGroupNames(filtered.items);
-        defer group_names.deinit(self.allocator);
-
-        var out: std.ArrayListUnmanaged(u8) = .empty;
-        defer out.deinit(self.allocator);
-        for (group_names.items) |group_name| {
-            try out.appendSlice(self.allocator, group_name);
-            try out.append(self.allocator, '\n');
-        }
-        try stdout.writeAll(out.items);
+        return listing_mod.printGroups(self.allocator, self.jakefile, options);
     }
 
     pub fn printRecipeNamesJson(self: *Executor, options: ListOptions) !void {
-        var filtered = try self.collectListedRecipes(options);
-        defer filtered.deinit(self.allocator);
-
-        var names: std.ArrayListUnmanaged([]const u8) = .{};
-        defer names.deinit(self.allocator);
-
-        for (filtered.items) |recipe| {
-            try names.append(self.allocator, recipe.name);
-        }
-
-        try self.writeJsonValue(names.items);
+        return listing_mod.printRecipeNamesJson(self.allocator, self.jakefile, options);
     }
 
     pub fn printGroupsJson(self: *Executor, options: ListOptions) !void {
-        var filtered = try self.collectListedRecipes(options);
-        defer filtered.deinit(self.allocator);
-
-        var group_names = try self.collectGroupNames(filtered.items);
-        defer group_names.deinit(self.allocator);
-
-        try self.writeJsonValue(group_names.items);
+        return listing_mod.printGroupsJson(self.allocator, self.jakefile, options);
     }
 
     pub fn printRecipesJson(self: *Executor, options: ListOptions) !void {
-        const JsonRecipe = struct {
-            name: []const u8,
-            kind: []const u8,
-            group: ?[]const u8,
-            description: ?[]const u8,
-            doc_comment: ?[]const u8,
-            hidden: bool,
-            default: bool,
-            aliases: []const []const u8,
-            output: ?[]const u8,
-            external_kind: ?[]const u8,
-            source_file: ?[]const u8,
-        };
-
-        var filtered = try self.collectListedRecipes(options);
-        defer filtered.deinit(self.allocator);
-
-        var recipes: std.ArrayListUnmanaged(JsonRecipe) = .{};
-        defer recipes.deinit(self.allocator);
-
-        for (filtered.items) |recipe| {
-            const external_kind = if (getExternalKind(recipe)) |kind| externalKindName(kind) else null;
-            const source_file = if (recipe.origin) |origin| origin.source_file else null;
-            try recipes.append(self.allocator, .{
-                .name = recipe.name,
-                .kind = switch (recipe.kind) {
-                    .task => "task",
-                    .file => "file",
-                    .simple => "simple",
-                },
-                .group = recipe.group,
-                .description = recipe.description,
-                .doc_comment = recipe.doc_comment,
-                .hidden = recipe.isPrivate(),
-                .default = recipe.is_default,
-                .aliases = recipe.aliases,
-                .output = recipe.output,
-                .external_kind = external_kind,
-                .source_file = source_file,
-            });
-        }
-
-        try self.writeJsonValue(recipes.items);
+        return listing_mod.printRecipesJson(self.allocator, self.jakefile, options);
     }
 
-    /// Format a single recipe line into the output buffer (v4 format - no type badges)
-    fn appendRecipeLine(self: *Executor, out: *std.ArrayListUnmanaged(u8), recipe: *const Recipe) !void {
-        const name_len = recipe.name.len;
-        const pad_target: usize = 16; // Column for descriptions
-        const padding = if (name_len < pad_target) pad_target - name_len else 2;
-
-        try out.appendSlice(self.allocator, "  ");
-        try out.appendSlice(self.allocator, self.color.jakeRose());
-        try out.appendSlice(self.allocator, recipe.name);
-        try out.appendSlice(self.allocator, self.color.reset());
-
-        var pad_buf: [32]u8 = undefined;
-        const pad_slice = pad_buf[0..padding];
-        @memset(pad_slice, ' ');
-        try out.appendSlice(self.allocator, pad_slice);
-
-        if (recipe.description) |desc| {
-            try out.appendSlice(self.allocator, self.color.muted());
-            try out.appendSlice(self.allocator, desc);
-            try out.appendSlice(self.allocator, self.color.reset());
-        }
-        try out.append(self.allocator, '\n');
-    }
-
-    /// Show detailed information about a specific recipe
+    /// Show detailed information about a specific recipe.
     pub fn showRecipe(self: *Executor, name: []const u8) bool {
-        const stdout = compat.getStdOut();
-
-        const recipe = self.index.getRecipe(name) orelse {
-            return false;
-        };
-
-        // Header - label muted, name in Jake Rose
-        stdout.writeAll(self.color.muted()) catch {};
-        stdout.writeAll("Recipe:") catch {};
-        stdout.writeAll(self.color.reset()) catch {};
-        stdout.writeAll(" ") catch {};
-        stdout.writeAll(self.color.jakeRose()) catch {};
-        stdout.writeAll(recipe.name) catch {};
-        stdout.writeAll(self.color.reset()) catch {};
-        if (recipe.isPrivate()) {
-            stdout.writeAll(" ") catch {};
-            stdout.writeAll(self.color.muted()) catch {};
-            stdout.writeAll("(hidden)") catch {};
-            stdout.writeAll(self.color.reset()) catch {};
-        }
-        stdout.writeAll("\n") catch {};
-
-        // Type - label muted
-        const kind_str = switch (recipe.kind) {
-            .task => "task",
-            .file => "file",
-            .simple => "simple",
-        };
-        stdout.writeAll(self.color.muted()) catch {};
-        stdout.writeAll("Type:") catch {};
-        stdout.writeAll(self.color.reset()) catch {};
-        stdout.writeAll(" ") catch {};
-        stdout.writeAll(kind_str) catch {};
-        stdout.writeAll("\n") catch {};
-
-        // Group (if present) - label muted, value in Jake Rose
-        if (recipe.group) |group| {
-            stdout.writeAll(self.color.muted()) catch {};
-            stdout.writeAll("Group:") catch {};
-            stdout.writeAll(self.color.reset()) catch {};
-            stdout.writeAll(" ") catch {};
-            stdout.writeAll(self.color.jakeRose()) catch {};
-            stdout.writeAll(group) catch {};
-            stdout.writeAll(self.color.reset()) catch {};
-            stdout.writeAll("\n") catch {};
-        }
-
-        // Description - label muted
-        if (recipe.description) |desc| {
-            stdout.writeAll(self.color.muted()) catch {};
-            stdout.writeAll("Description:") catch {};
-            stdout.writeAll(self.color.reset()) catch {};
-            stdout.writeAll(" ") catch {};
-            stdout.writeAll(desc) catch {};
-            stdout.writeAll("\n") catch {};
-        }
-
-        // Doc comment (if different from description) - label muted
-        if (recipe.doc_comment) |doc| {
-            const should_show = if (recipe.description) |desc| !std.mem.eql(u8, doc, desc) else true;
-            if (should_show) {
-                stdout.writeAll(self.color.muted()) catch {};
-                stdout.writeAll("Doc:") catch {};
-                stdout.writeAll(self.color.reset()) catch {};
-                stdout.writeAll(" ") catch {};
-                stdout.writeAll(doc) catch {};
-                stdout.writeAll("\n") catch {};
-            }
-        }
-
-        // Aliases - label muted, aliases in Jake Rose
-        if (recipe.aliases.len > 0) {
-            stdout.writeAll(self.color.muted()) catch {};
-            stdout.writeAll("Aliases:") catch {};
-            stdout.writeAll(self.color.reset()) catch {};
-            stdout.writeAll(" ") catch {};
-            for (recipe.aliases, 0..) |alias, i| {
-                if (i > 0) stdout.writeAll(", ") catch {};
-                stdout.writeAll(self.color.jakeRose()) catch {};
-                stdout.writeAll(alias) catch {};
-                stdout.writeAll(self.color.reset()) catch {};
-            }
-            stdout.writeAll("\n") catch {};
-        }
-
-        // Default marker - label muted
-        if (recipe.is_default) {
-            stdout.writeAll(self.color.muted()) catch {};
-            stdout.writeAll("Default:") catch {};
-            stdout.writeAll(self.color.reset()) catch {};
-            stdout.writeAll(" yes\n") catch {};
-        }
-
-        // Dependencies - label muted, deps in Jake Rose
-        if (recipe.dependencies.len > 0) {
-            stdout.writeAll("\n") catch {};
-            stdout.writeAll(self.color.muted()) catch {};
-            stdout.writeAll("Dependencies:") catch {};
-            stdout.writeAll(self.color.reset()) catch {};
-            stdout.writeAll(" [") catch {};
-            for (recipe.dependencies, 0..) |dep, i| {
-                if (i > 0) stdout.writeAll(", ") catch {};
-                stdout.writeAll(self.color.jakeRose()) catch {};
-                stdout.writeAll(dep) catch {};
-                stdout.writeAll(self.color.reset()) catch {};
-            }
-            stdout.writeAll("]\n") catch {};
-        }
-
-        // File dependencies - label muted
-        if (recipe.file_deps.len > 0) {
-            stdout.writeAll("\n") catch {};
-            stdout.writeAll(self.color.muted()) catch {};
-            stdout.writeAll("File dependencies:") catch {};
-            stdout.writeAll(self.color.reset()) catch {};
-            stdout.writeAll("\n") catch {};
-            for (recipe.file_deps) |fd| {
-                stdout.writeAll("  ") catch {};
-                stdout.writeAll(fd) catch {};
-                stdout.writeAll("\n") catch {};
-            }
-        }
-
-        // Output (for file recipes) - label muted
-        if (recipe.output) |output| {
-            stdout.writeAll("\n") catch {};
-            stdout.writeAll(self.color.muted()) catch {};
-            stdout.writeAll("Output:") catch {};
-            stdout.writeAll(self.color.reset()) catch {};
-            stdout.writeAll(" ") catch {};
-            stdout.writeAll(output) catch {};
-            stdout.writeAll("\n") catch {};
-        }
-
-        // Parameters - label muted
-        if (recipe.params.len > 0) {
-            stdout.writeAll("\n") catch {};
-            stdout.writeAll(self.color.muted()) catch {};
-            stdout.writeAll("Parameters:") catch {};
-            stdout.writeAll(self.color.reset()) catch {};
-            stdout.writeAll("\n") catch {};
-            for (recipe.params) |param| {
-                stdout.writeAll("  ") catch {};
-                stdout.writeAll(param.name) catch {};
-                if (param.default) |def| {
-                    stdout.writeAll(self.color.muted()) catch {};
-                    stdout.writeAll(" (default: \"") catch {};
-                    stdout.writeAll(def) catch {};
-                    stdout.writeAll("\")") catch {};
-                    stdout.writeAll(self.color.reset()) catch {};
-                } else {
-                    stdout.writeAll(self.color.muted()) catch {};
-                    stdout.writeAll(" (required)") catch {};
-                    stdout.writeAll(self.color.reset()) catch {};
-                }
-                stdout.writeAll("\n") catch {};
-            }
-        }
-
-        // Commands - label muted, directives in warning yellow
-        if (recipe.commands.len > 0) {
-            stdout.writeAll("\n") catch {};
-            stdout.writeAll(self.color.muted()) catch {};
-            stdout.writeAll("Commands:") catch {};
-            stdout.writeAll(self.color.reset()) catch {};
-            stdout.writeAll("\n") catch {};
-            for (recipe.commands) |cmd| {
-                stdout.writeAll("  ") catch {};
-                if (cmd.directive) |dir| {
-                    stdout.writeAll(self.color.warningYellow()) catch {};
-                    stdout.writeAll("@") catch {};
-                    const dir_name = switch (dir) {
-                        .cache => "cache",
-                        .needs => "needs",
-                        .confirm => "confirm",
-                        .watch => "watch",
-                        .@"if" => "if",
-                        .elif => "elif",
-                        .@"else" => "else",
-                        .end => "end",
-                        .each => "each",
-                        .ignore => "ignore",
-                        .launch => "launch",
-                        .cd => "cd",
-                    };
-                    stdout.writeAll(dir_name) catch {};
-                    stdout.writeAll(self.color.reset()) catch {};
-                    stdout.writeAll(" ") catch {};
-                }
-                stdout.writeAll(cmd.line) catch {};
-                stdout.writeAll("\n") catch {};
-            }
-        }
-
-        // Hooks - label muted, hook keywords in success green
-        if (recipe.pre_hooks.len > 0 or recipe.post_hooks.len > 0) {
-            stdout.writeAll("\n") catch {};
-            stdout.writeAll(self.color.muted()) catch {};
-            stdout.writeAll("Hooks:") catch {};
-            stdout.writeAll(self.color.reset()) catch {};
-            stdout.writeAll("\n") catch {};
-            for (recipe.pre_hooks) |hook| {
-                stdout.writeAll("  ") catch {};
-                stdout.writeAll(self.color.successGreen()) catch {};
-                stdout.writeAll("@pre:") catch {};
-                stdout.writeAll(self.color.reset()) catch {};
-                stdout.writeAll(" ") catch {};
-                stdout.writeAll(hook.command) catch {};
-                stdout.writeAll("\n") catch {};
-            }
-            for (recipe.post_hooks) |hook| {
-                stdout.writeAll("  ") catch {};
-                stdout.writeAll(self.color.successGreen()) catch {};
-                stdout.writeAll("@post:") catch {};
-                stdout.writeAll(self.color.reset()) catch {};
-                stdout.writeAll(" ") catch {};
-                stdout.writeAll(hook.command) catch {};
-                stdout.writeAll("\n") catch {};
-            }
-        }
-
-        // Recipe-level @needs - label muted, @needs in warning yellow
-        if (recipe.needs.len > 0) {
-            stdout.writeAll("\n") catch {};
-            stdout.writeAll(self.color.muted()) catch {};
-            stdout.writeAll("Requirements:") catch {};
-            stdout.writeAll(self.color.reset()) catch {};
-            stdout.writeAll("\n") catch {};
-            for (recipe.needs) |need| {
-                stdout.writeAll("  ") catch {};
-                stdout.writeAll(self.color.warningYellow()) catch {};
-                stdout.writeAll("@needs") catch {};
-                stdout.writeAll(self.color.reset()) catch {};
-                stdout.writeAll(" ") catch {};
-                stdout.writeAll(need.command) catch {};
-                if (need.hint) |hint| {
-                    stdout.writeAll(" \"") catch {};
-                    stdout.writeAll(hint) catch {};
-                    stdout.writeAll("\"") catch {};
-                }
-                stdout.writeAll("\n") catch {};
-            }
-        }
-
-        // Platform constraints - label muted
-        if (recipe.only_os.len > 0) {
-            stdout.writeAll("\n") catch {};
-            stdout.writeAll(self.color.muted()) catch {};
-            stdout.writeAll("Platform:") catch {};
-            stdout.writeAll(self.color.reset()) catch {};
-            stdout.writeAll(" ") catch {};
-            for (recipe.only_os, 0..) |os, i| {
-                if (i > 0) stdout.writeAll(", ") catch {};
-                stdout.writeAll(os) catch {};
-            }
-            stdout.writeAll("\n") catch {};
-        }
-
-        // Working directory - label muted
-        if (recipe.working_dir) |wd| {
-            stdout.writeAll(self.color.muted()) catch {};
-            stdout.writeAll("Working directory:") catch {};
-            stdout.writeAll(self.color.reset()) catch {};
-            stdout.writeAll(" ") catch {};
-            stdout.writeAll(wd) catch {};
-            stdout.writeAll("\n") catch {};
-        }
-
-        // Shell - label muted
-        if (recipe.shell) |shell| {
-            stdout.writeAll(self.color.muted()) catch {};
-            stdout.writeAll("Shell:") catch {};
-            stdout.writeAll(self.color.reset()) catch {};
-            stdout.writeAll(" ") catch {};
-            stdout.writeAll(shell) catch {};
-            stdout.writeAll("\n") catch {};
-        }
-
-        // Quiet mode - label muted
-        if (recipe.quiet) {
-            stdout.writeAll(self.color.muted()) catch {};
-            stdout.writeAll("Quiet:") catch {};
-            stdout.writeAll(self.color.reset()) catch {};
-            stdout.writeAll(" yes\n") catch {};
-        }
-
-        // Silent mode - label muted
-        if (recipe.silent) {
-            stdout.writeAll(self.color.muted()) catch {};
-            stdout.writeAll("Silent:") catch {};
-            stdout.writeAll(self.color.reset()) catch {};
-            stdout.writeAll(" yes\n") catch {};
-        }
-
-        return true;
+        return listing_mod.showRecipe(self.allocator, self.index, self.color, name);
     }
 };
 
@@ -3357,7 +2593,7 @@ fn extractCondition(line: []const u8, prefix: []const u8) []const u8 {
 
 /// Strip surrounding quotes from a string
 fn stripQuotes(s: []const u8) []const u8 {
-    return parser.stripQuotes(s);
+    return system.stripQuotes(s);
 }
 
 /// Normalize a logical command by joining continued physical lines.

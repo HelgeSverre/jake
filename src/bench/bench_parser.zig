@@ -22,37 +22,42 @@ fn generateSimpleJakefile(allocator: std.mem.Allocator, recipe_count: usize) ![]
     return list.toOwnedSlice(allocator);
 }
 
-fn benchParseSmall(allocator: std.mem.Allocator) void {
-    const source = generateSimpleJakefile(allocator, 10) catch return;
-    defer allocator.free(source);
+var small_source: []const u8 = "";
+var medium_source: []const u8 = "";
+var large_source: []const u8 = "";
 
-    var lex = jake.Lexer.init(source);
+fn benchParseSmall(allocator: std.mem.Allocator) void {
+    var lex = jake.Lexer.init(small_source);
     var p = jake.Parser.init(allocator, &lex);
     var jakefile = p.parseJakefile() catch return;
+    std.mem.doNotOptimizeAway(jakefile.recipes.len);
     jakefile.deinit(allocator);
 }
 
 fn benchParseMedium(allocator: std.mem.Allocator) void {
-    const source = generateSimpleJakefile(allocator, 100) catch return;
-    defer allocator.free(source);
-
-    var lex = jake.Lexer.init(source);
+    var lex = jake.Lexer.init(medium_source);
     var p = jake.Parser.init(allocator, &lex);
     var jakefile = p.parseJakefile() catch return;
+    std.mem.doNotOptimizeAway(jakefile.recipes.len);
     jakefile.deinit(allocator);
 }
 
 fn benchParseLarge(allocator: std.mem.Allocator) void {
-    const source = generateSimpleJakefile(allocator, 500) catch return;
-    defer allocator.free(source);
-
-    var lex = jake.Lexer.init(source);
+    var lex = jake.Lexer.init(large_source);
     var p = jake.Parser.init(allocator, &lex);
     var jakefile = p.parseJakefile() catch return;
+    std.mem.doNotOptimizeAway(jakefile.recipes.len);
     jakefile.deinit(allocator);
 }
 
 pub fn run(allocator: std.mem.Allocator, stdout: std.fs.File) !void {
+    small_source = try generateSimpleJakefile(allocator, 10);
+    defer allocator.free(small_source);
+    medium_source = try generateSimpleJakefile(allocator, 100);
+    defer allocator.free(medium_source);
+    large_source = try generateSimpleJakefile(allocator, 500);
+    defer allocator.free(large_source);
+
     try stdout.writeAll("Parser Benchmarks:\n");
     try main.runBenchmark("  parser/simple-10-recipes", allocator, benchParseSmall, stdout);
     try main.runBenchmark("  parser/simple-100-recipes", allocator, benchParseMedium, stdout);

@@ -28,7 +28,7 @@ pub const jakefile_loader = @import("frontend/jakefile_loader.zig");
 pub const formatter = @import("output/formatter.zig");
 pub const upgrade = @import("cli/upgrade.zig");
 pub const init = @import("cli/init.zig");
-pub const progress = @import("output/progress.zig");
+pub const listing = @import("output/listing.zig");
 pub const external = @import("frontend/external.zig");
 pub const event_emitter = @import("output/event_emitter.zig");
 pub const webui = @import("webui/server.zig");
@@ -99,7 +99,7 @@ comptime {
     _ = formatter;
     _ = upgrade;
     _ = init;
-    _ = progress;
+    _ = listing;
     _ = event_emitter;
     _ = webui;
 }

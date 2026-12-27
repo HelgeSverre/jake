@@ -333,3 +333,61 @@ fn printParseError(path: []const u8, source: []const u8, info: parser_mod.ErrorI
     stderr.writeAll(msg) catch {};
     stderr.writeAll("\n") catch {};
 }
+
+test "loadJakefile loads root, imports, and deduplicated watch_files" {
+    const allocator = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    const old_cwd = try std.fs.cwd().realpathAlloc(allocator, ".");
+    defer allocator.free(old_cwd);
+    const tmp_path = try tmp.dir.realpathAlloc(allocator, ".");
+    defer allocator.free(tmp_path);
+
+    try std.posix.chdir(tmp_path);
+    defer std.posix.chdir(old_cwd) catch {};
+
+    try tmp.dir.makePath("sub");
+    try tmp.dir.writeFile(.{
+        .sub_path = "sub/mod.jake",
+        .data =
+        \\@rooted
+        \\task sub-task:
+        \\    echo "from sub"
+        \\
+        ,
+    });
+    try tmp.dir.writeFile(.{
+        .sub_path = "Jakefile",
+        .data =
+        \\@import "sub/mod.jake" as sub
+        \\
+        \\task root-task: [sub.sub-task]
+        \\    echo "from root"
+        \\
+        ,
+    });
+
+    var loaded = try loadJakefile(allocator, "Jakefile");
+    defer loaded.deinit();
+
+    try std.testing.expect(loaded.index.getRecipe("root-task") != null);
+    const sub_recipe = loaded.index.getRecipe("sub.sub-task") orelse return error.TestUnexpectedResult;
+    try std.testing.expect(sub_recipe.origin != null);
+    try std.testing.expect(sub_recipe.origin.?.base_dir != null);
+
+    // Watch files must include both Jakefile and sub/mod.jake without duplicates
+    try std.testing.expectEqual(@as(usize, 2), loaded.watch_files.len);
+}
+
+test "loadJakefile returns ParseError on invalid syntax without leaking" {
+    const allocator = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    try tmp.dir.writeFile(.{ .sub_path = "Bad.jake", .data = "task broken: [unclosed\n    echo hi\n" });
+    const bad_path = try tmp.dir.realpathAlloc(allocator, "Bad.jake");
+    defer allocator.free(bad_path);
+
+    try std.testing.expectError(error.UnexpectedToken, loadJakefile(allocator, bad_path));
+}

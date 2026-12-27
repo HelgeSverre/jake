@@ -6,7 +6,8 @@ const main = @import("main.zig");
 
 fn benchCacheInit(allocator: std.mem.Allocator) void {
     var cache = jake.cache.Cache.init(allocator);
-    defer cache.deinit();
+    std.mem.doNotOptimizeAway(cache.hashes.count());
+    cache.deinit();
 }
 
 fn benchCacheIsStale(allocator: std.mem.Allocator) void {
@@ -19,9 +20,11 @@ fn benchCacheIsStale(allocator: std.mem.Allocator) void {
         "build.zig",
     };
 
+    var stale_count: usize = 0;
     for (test_files) |file| {
-        _ = cache.isStale(file) catch continue;
+        if (cache.isStale(file) catch continue) stale_count += 1;
     }
+    std.mem.doNotOptimizeAway(stale_count);
 }
 
 pub fn run(allocator: std.mem.Allocator, stdout: std.fs.File) !void {

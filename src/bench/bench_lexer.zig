@@ -22,31 +22,39 @@ fn generateTokenDenseSource(allocator: std.mem.Allocator, line_count: usize) ![]
     return list.toOwnedSlice(allocator);
 }
 
-fn benchLexSmall(allocator: std.mem.Allocator) void {
-    const source = generateTokenDenseSource(allocator, 10) catch return;
-    defer allocator.free(source);
+var small_source: []const u8 = "";
+var medium_source: []const u8 = "";
+var large_source: []const u8 = "";
 
-    var lex = jake.Lexer.init(source);
-    while (lex.next().tag != .eof) {}
+fn benchLexSmall(_: std.mem.Allocator) void {
+    var lex = jake.Lexer.init(small_source);
+    var count: usize = 0;
+    while (lex.next().tag != .eof) : (count += 1) {}
+    std.mem.doNotOptimizeAway(count);
 }
 
-fn benchLexMedium(allocator: std.mem.Allocator) void {
-    const source = generateTokenDenseSource(allocator, 100) catch return;
-    defer allocator.free(source);
-
-    var lex = jake.Lexer.init(source);
-    while (lex.next().tag != .eof) {}
+fn benchLexMedium(_: std.mem.Allocator) void {
+    var lex = jake.Lexer.init(medium_source);
+    var count: usize = 0;
+    while (lex.next().tag != .eof) : (count += 1) {}
+    std.mem.doNotOptimizeAway(count);
 }
 
-fn benchLexLarge(allocator: std.mem.Allocator) void {
-    const source = generateTokenDenseSource(allocator, 500) catch return;
-    defer allocator.free(source);
-
-    var lex = jake.Lexer.init(source);
-    while (lex.next().tag != .eof) {}
+fn benchLexLarge(_: std.mem.Allocator) void {
+    var lex = jake.Lexer.init(large_source);
+    var count: usize = 0;
+    while (lex.next().tag != .eof) : (count += 1) {}
+    std.mem.doNotOptimizeAway(count);
 }
 
 pub fn run(allocator: std.mem.Allocator, stdout: std.fs.File) !void {
+    small_source = try generateTokenDenseSource(allocator, 10);
+    defer allocator.free(small_source);
+    medium_source = try generateTokenDenseSource(allocator, 100);
+    defer allocator.free(medium_source);
+    large_source = try generateTokenDenseSource(allocator, 500);
+    defer allocator.free(large_source);
+
     try stdout.writeAll("Lexer Benchmarks:\n");
     try main.runBenchmark("  lexer/tokenize-small", allocator, benchLexSmall, stdout);
     try main.runBenchmark("  lexer/tokenize-medium", allocator, benchLexMedium, stdout);
