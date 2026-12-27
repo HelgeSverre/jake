@@ -11,39 +11,28 @@ const jakefile_index = @import("../frontend/jakefile_index.zig");
 const color_mod = @import("../output/color.zig");
 const compat = @import("../compat.zig");
 const prompt_mod = @import("../output/prompt.zig");
+const websocket = @import("websocket.zig");
+const protocol = @import("protocol.zig");
 
-// WebSocket magic GUID for handshake (RFC 6455)
-const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+pub const WebSocketClient = websocket.WebSocketClient;
+const WS_GUID = websocket.WS_GUID;
+const WebSocketOpcode = websocket.WebSocketOpcode;
+const WebSocketFrame = websocket.WebSocketFrame;
+const findHeader = websocket.findHeader;
+const isWebSocketUpgrade = websocket.isWebSocketUpgrade;
+const readExact = websocket.readExact;
+
+const ExecutionRequest = protocol.ExecutionRequest;
+const ConfirmResponse = protocol.ConfirmResponse;
+const ClientCommand = protocol.ClientCommand;
+const appendJsonEscaped = protocol.appendJsonEscaped;
+const parseClientCommand = protocol.parseClientCommand;
+const serializeEvent = protocol.serializeEvent;
 
 // Embedded static assets
 const html_content = @embedFile("index.html");
 const css_content = @embedFile("style.css");
 const js_content = @embedFile("app.js");
-
-const ExecutionRequest = struct {
-    task_name: []u8,
-    positional_args: []const []const u8,
-    dry_run: bool,
-
-    fn deinit(self: *ExecutionRequest, allocator: std.mem.Allocator) void {
-        allocator.free(self.task_name);
-        for (self.positional_args) |arg| {
-            allocator.free(arg);
-        }
-        allocator.free(self.positional_args);
-    }
-};
-
-const ClientCommand = union(enum) {
-    run: ExecutionRequest,
-    confirm: ConfirmResponse,
-    stop: void,
-};
-
-const ConfirmResponse = struct {
-    confirm_id: u64,
-    approved: bool,
-};
 
 const PendingConfirm = struct {
     id: u64,
@@ -450,14 +439,8 @@ pub const WebUIServer = struct {
         // Find Sec-WebSocket-Key header
         const key = findHeader(request, "Sec-WebSocket-Key") orelse return error.MissingWebSocketKey;
 
-        // Compute accept key: base64(sha1(key ++ WS_GUID))
-        var hasher = std.crypto.hash.Sha1.init(.{});
-        hasher.update(key);
-        hasher.update(WS_GUID);
-        const hash = hasher.finalResult();
-
         var accept_buf: [28]u8 = undefined;
-        const accept = std.base64.standard.Encoder.encode(&accept_buf, &hash);
+        const accept = websocket.computeAcceptKey(key, &accept_buf);
 
         // Send upgrade response
         var response_buf: [256]u8 = undefined;
@@ -960,11 +943,6 @@ pub const WebUIServer = struct {
     }
 };
 
-fn isWebSocketUpgrade(request: []const u8) bool {
-    const upgrade = findHeader(request, "Upgrade") orelse return false;
-    return std.ascii.eqlIgnoreCase(std.mem.trim(u8, upgrade, " \t"), "websocket");
-}
-
 /// Returns true if a Host header targets loopback (127.0.0.1, localhost, or [::1])
 /// on the server's bound port (or port omitted).
 fn isAllowedHost(host_raw: []const u8, port: u16) bool {
@@ -1011,222 +989,6 @@ fn isAllowedOrigin(origin_raw: []const u8, port: u16) bool {
     // Origin must contain authority only (no path, query, or userinfo).
     if (std.mem.indexOfAny(u8, rest, "/?#@") != null) return false;
     return isAllowedHost(rest, port);
-}
-
-/// Append a string to an ArrayListUnmanaged with JSON escaping and UTF-8
-/// sanitization (replaces invalid UTF-8 bytes with U+FFFD so binary command
-/// output cannot cause browsers to close the WebSocket with code 1007).
-fn appendJsonEscaped(allocator: std.mem.Allocator, list: *std.ArrayListUnmanaged(u8), str: []const u8) !void {
-    const replacement = "\xef\xbf\xbd"; // U+FFFD
-    var i: usize = 0;
-    while (i < str.len) {
-        const c = str[i];
-        if (c < 0x80) {
-            switch (c) {
-                '"' => try list.appendSlice(allocator, "\\\""),
-                '\\' => try list.appendSlice(allocator, "\\\\"),
-                '\n' => try list.appendSlice(allocator, "\\n"),
-                '\r' => try list.appendSlice(allocator, "\\r"),
-                '\t' => try list.appendSlice(allocator, "\\t"),
-                else => {
-                    if (c < 0x20) {
-                        try list.appendSlice(allocator, "\\u00");
-                        const hex = "0123456789abcdef";
-                        try list.append(allocator, hex[c >> 4]);
-                        try list.append(allocator, hex[c & 0x0F]);
-                    } else {
-                        try list.append(allocator, c);
-                    }
-                },
-            }
-            i += 1;
-        } else {
-            const seq_len = std.unicode.utf8ByteSequenceLength(c) catch {
-                try list.appendSlice(allocator, replacement);
-                i += 1;
-                continue;
-            };
-            if (i + seq_len <= str.len) {
-                if (std.unicode.utf8Decode(str[i .. i + seq_len])) |_| {
-                    try list.appendSlice(allocator, str[i .. i + seq_len]);
-                    i += seq_len;
-                    continue;
-                } else |_| {}
-            }
-            try list.appendSlice(allocator, replacement);
-            i += 1;
-        }
-    }
-}
-
-fn findHeader(request: []const u8, name: []const u8) ?[]const u8 {
-    var lines = std.mem.splitSequence(u8, request, "\r\n");
-    _ = lines.next(); // Skip request line
-
-    while (lines.next()) |line| {
-        if (line.len == 0) break; // End of headers
-
-        if (std.mem.indexOfScalar(u8, line, ':')) |colon_pos| {
-            const header_name = line[0..colon_pos];
-            if (std.ascii.eqlIgnoreCase(header_name, name)) {
-                var value = line[colon_pos + 1 ..];
-                // Trim leading whitespace
-                while (value.len > 0 and value[0] == ' ') {
-                    value = value[1..];
-                }
-                return value;
-            }
-        }
-    }
-    return null;
-}
-
-fn parseClientCommand(allocator: std.mem.Allocator, payload: []const u8) !ClientCommand {
-    const parsed = try std.json.parseFromSlice(std.json.Value, allocator, payload, .{});
-    defer parsed.deinit();
-
-    if (parsed.value != .object) return error.InvalidCommand;
-    const root = parsed.value.object;
-
-    const action_value = root.get("action") orelse return error.InvalidCommand;
-    if (action_value != .string) return error.InvalidCommand;
-
-    if (std.mem.eql(u8, action_value.string, "stop")) {
-        return .{ .stop = {} };
-    }
-    if (std.mem.eql(u8, action_value.string, "confirm")) {
-        const confirm_id_value = root.get("confirmId") orelse return error.InvalidCommand;
-        const confirm_id: u64 = blk: switch (confirm_id_value) {
-            .integer => |value| {
-                if (value < 0) return error.InvalidCommand;
-                break :blk @intCast(value);
-            },
-            else => return error.InvalidCommand,
-        };
-        const approved_value = root.get("approved") orelse return error.InvalidCommand;
-        const approved = switch (approved_value) {
-            .bool => |value| value,
-            else => return error.InvalidCommand,
-        };
-
-        return .{ .confirm = .{
-            .confirm_id = confirm_id,
-            .approved = approved,
-        } };
-    }
-    if (!std.mem.eql(u8, action_value.string, "run")) {
-        return error.InvalidCommand;
-    }
-
-    const recipe_value = root.get("recipe") orelse return error.InvalidCommand;
-    if (recipe_value != .string) return error.InvalidCommand;
-
-    const dry_run = if (root.get("dryRun")) |dry_run_value|
-        switch (dry_run_value) {
-            .bool => |value| value,
-            .null => false,
-            else => return error.InvalidCommand,
-        }
-    else
-        false;
-
-    var positional_args: std.ArrayListUnmanaged([]const u8) = .empty;
-    errdefer {
-        for (positional_args.items) |arg| {
-            allocator.free(arg);
-        }
-        positional_args.deinit(allocator);
-    }
-
-    if (root.get("params")) |params_value| {
-        switch (params_value) {
-            .object => |params_object| {
-                var iter = params_object.iterator();
-                while (iter.next()) |entry| {
-                    const value = switch (entry.value_ptr.*) {
-                        .string => |string| string,
-                        .null => continue,
-                        else => return error.InvalidCommand,
-                    };
-                    try positional_args.append(allocator, try std.fmt.allocPrint(allocator, "{s}={s}", .{
-                        entry.key_ptr.*,
-                        value,
-                    }));
-                }
-            },
-            .null => {},
-            else => return error.InvalidCommand,
-        }
-    }
-
-    return .{
-        .run = .{
-            .task_name = try allocator.dupe(u8, recipe_value.string),
-            .positional_args = try positional_args.toOwnedSlice(allocator),
-            .dry_run = dry_run,
-        },
-    };
-}
-
-fn serializeEvent(allocator: std.mem.Allocator, event: event_emitter.Event) ![]u8 {
-    var json: std.ArrayListUnmanaged(u8) = .empty;
-    errdefer json.deinit(allocator);
-
-    switch (event) {
-        .task_start => |e| {
-            try json.appendSlice(allocator, "{\"type\":\"task_start\",\"name\":\"");
-            try appendJsonEscaped(allocator, &json, e.name);
-            try json.appendSlice(allocator, "\",\"deps\":[");
-            for (e.deps, 0..) |dep, i| {
-                if (i > 0) try json.append(allocator, ',');
-                try json.append(allocator, '"');
-                try appendJsonEscaped(allocator, &json, dep);
-                try json.append(allocator, '"');
-            }
-            try json.appendSlice(allocator, "]}");
-        },
-        .command_start => |e| {
-            try json.appendSlice(allocator, "{\"type\":\"command\",\"task\":\"");
-            try appendJsonEscaped(allocator, &json, e.task);
-            try json.appendSlice(allocator, "\",\"cmd\":\"");
-            try appendJsonEscaped(allocator, &json, e.command);
-            try json.appendSlice(allocator, "\"}");
-        },
-        .command_output => |e| {
-            try json.appendSlice(allocator, "{\"type\":\"output\",\"task\":\"");
-            try appendJsonEscaped(allocator, &json, e.task);
-            try json.appendSlice(allocator, "\",\"line\":\"");
-            try appendJsonEscaped(allocator, &json, e.line);
-            try json.appendSlice(allocator, "\",\"stderr\":");
-            try json.appendSlice(allocator, if (e.is_stderr) "true}" else "false}");
-        },
-        .task_complete => |e| {
-            try json.appendSlice(allocator, "{\"type\":\"task_complete\",\"name\":\"");
-            try appendJsonEscaped(allocator, &json, e.name);
-            try json.appendSlice(allocator, "\",\"success\":");
-            try json.appendSlice(allocator, if (e.success) "true" else "false");
-            try json.appendSlice(allocator, ",\"duration_ms\":");
-            var buf: [32]u8 = undefined;
-            const duration_str = std.fmt.bufPrint(&buf, "{d}", .{e.duration_ms}) catch "0";
-            try json.appendSlice(allocator, duration_str);
-            try json.append(allocator, '}');
-        },
-        .execution_summary => |e| {
-            try json.appendSlice(allocator, "{\"type\":\"summary\",\"tasks_run\":");
-            var buf: [32]u8 = undefined;
-            const tasks_run_str = std.fmt.bufPrint(&buf, "{d}", .{e.tasks_run}) catch "0";
-            try json.appendSlice(allocator, tasks_run_str);
-            try json.appendSlice(allocator, ",\"tasks_failed\":");
-            const tasks_failed_str = std.fmt.bufPrint(&buf, "{d}", .{e.tasks_failed}) catch "0";
-            try json.appendSlice(allocator, tasks_failed_str);
-            try json.appendSlice(allocator, ",\"total_ms\":");
-            const total_ms_str = std.fmt.bufPrint(&buf, "{d}", .{e.total_ms}) catch "0";
-            try json.appendSlice(allocator, total_ms_str);
-            try json.append(allocator, '}');
-        },
-    }
-
-    return json.toOwnedSlice(allocator);
 }
 
 fn serveHTML(stream: std.net.Stream) !void {
@@ -1296,15 +1058,6 @@ fn setSocketTimeout(stream: std.net.Stream, option: u32, milliseconds: u32) !voi
     }
 }
 
-fn readExact(reader: anytype, buf: []u8) !void {
-    var offset: usize = 0;
-    while (offset < buf.len) {
-        const n = try reader.read(buf[offset..]);
-        if (n == 0) return error.EndOfStream;
-        offset += n;
-    }
-}
-
 fn readHttpHeader(reader: anytype, buf: []u8) ![]const u8 {
     for (0..buf.len) |i| {
         try readExact(reader, buf[i .. i + 1]);
@@ -1355,144 +1108,6 @@ fn readHttpHeaderFromStream(stream: std.net.Stream, buf: []u8) ![]const u8 {
     }
     return error.HeaderTooLarge;
 }
-
-/// WebSocket client connection
-pub const WebSocketClient = struct {
-    stream: std.net.Stream,
-    allocator: std.mem.Allocator,
-
-    write_mutex: std.Thread.Mutex = .{},
-    stopped: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
-
-    /// Shutdown unblocks I/O without recycling the descriptor while the reader
-    /// still owns it. Only deinit closes it, after all users are excluded.
-    pub fn shutdown(self: *WebSocketClient) void {
-        if (!self.stopped.swap(true, .acq_rel)) std.posix.shutdown(self.stream.handle, .both) catch {};
-    }
-
-    pub fn deinit(self: *WebSocketClient) void {
-        self.stream.close();
-    }
-
-    /// Read a WebSocket frame from a client (RFC 6455 section 5.1 requires masking).
-    pub fn readClientFrame(self: *WebSocketClient) !WebSocketFrame {
-        return self.readFrameInternal(true);
-    }
-
-    /// Read a WebSocket frame without requiring masking (used for server-sent frames in tests).
-    pub fn readFrame(self: *WebSocketClient) !WebSocketFrame {
-        return self.readFrameInternal(false);
-    }
-
-    fn readFrameInternal(self: *WebSocketClient, require_mask: bool) !WebSocketFrame {
-        var header: [2]u8 = undefined;
-        try readExact(self.stream, &header);
-
-        const fin = (header[0] & 0x80) != 0;
-        const opcode: WebSocketOpcode = @enumFromInt(header[0] & 0x0F);
-        const masked = (header[1] & 0x80) != 0;
-        if (require_mask and !masked) return error.UnmaskedClientFrame;
-        var payload_len: u64 = header[1] & 0x7F;
-
-        // Extended payload length
-        if (payload_len == 126) {
-            var ext: [2]u8 = undefined;
-            try readExact(self.stream, &ext);
-            payload_len = std.mem.readInt(u16, &ext, .big);
-        } else if (payload_len == 127) {
-            var ext: [8]u8 = undefined;
-            try readExact(self.stream, &ext);
-            payload_len = std.mem.readInt(u64, &ext, .big);
-        }
-
-        // Read masking key if present
-        var mask: [4]u8 = .{ 0, 0, 0, 0 };
-        if (masked) {
-            try readExact(self.stream, &mask);
-        }
-
-        // Read payload
-        const MAX_PAYLOAD_SIZE: u64 = 16 * 1024 * 1024; // 16 MB
-        var payload: []u8 = &.{};
-        if (payload_len > 0) {
-            if (payload_len > MAX_PAYLOAD_SIZE) return error.PayloadTooLarge;
-            payload = try self.allocator.alloc(u8, @intCast(payload_len));
-            errdefer self.allocator.free(payload);
-            var total_read: usize = 0;
-            while (total_read < payload.len) {
-                const n = self.stream.read(payload[total_read..]) catch return error.EndOfStream;
-                if (n == 0) return error.EndOfStream;
-                total_read += n;
-            }
-
-            // Unmask payload
-            if (masked) {
-                for (payload, 0..) |*byte, i| {
-                    byte.* ^= mask[i % 4];
-                }
-            }
-        }
-
-        return WebSocketFrame{
-            .fin = fin,
-            .opcode = opcode,
-            .payload = payload,
-        };
-    }
-
-    pub fn sendText(self: *WebSocketClient, text: []const u8) !void {
-        try self.writeFrame(.text, text);
-    }
-
-    pub fn sendPong(self: *WebSocketClient, payload: []const u8) !void {
-        try self.writeFrame(.pong, payload);
-    }
-
-    fn writeFrame(self: *WebSocketClient, opcode: WebSocketOpcode, payload: []const u8) !void {
-        self.write_mutex.lock();
-        defer self.write_mutex.unlock();
-        if (self.stopped.load(.acquire)) return error.EndOfStream;
-        errdefer self.shutdown();
-        // Server frames are not masked
-        var header: [10]u8 = undefined;
-        var header_len: usize = 2;
-
-        header[0] = 0x80 | @as(u8, @intFromEnum(opcode)); // FIN + opcode
-
-        if (payload.len < 126) {
-            header[1] = @intCast(payload.len);
-        } else if (payload.len < 65536) {
-            header[1] = 126;
-            std.mem.writeInt(u16, header[2..4], @intCast(payload.len), .big);
-            header_len = 4;
-        } else {
-            header[1] = 127;
-            std.mem.writeInt(u64, header[2..10], payload.len, .big);
-            header_len = 10;
-        }
-
-        try self.stream.writeAll(header[0..header_len]);
-        if (payload.len > 0) {
-            try self.stream.writeAll(payload);
-        }
-    }
-};
-
-const WebSocketOpcode = enum(u4) {
-    continuation = 0,
-    text = 1,
-    binary = 2,
-    close = 8,
-    ping = 9,
-    pong = 10,
-    _,
-};
-
-const WebSocketFrame = struct {
-    fin: bool = true,
-    opcode: WebSocketOpcode,
-    payload: []u8,
-};
 
 /// Open browser to URL (cross-platform)
 pub fn openBrowser(url: []const u8) !void {
@@ -1546,6 +1161,11 @@ fn containsString(haystack: []const []const u8, needle: []const u8) bool {
 // ============================================================================
 // Tests
 // ============================================================================
+
+test {
+    _ = websocket;
+    _ = protocol;
+}
 
 test "WebUIServer can be initialized" {
     var server = WebUIServer.init(std.testing.allocator, 8420);
@@ -1974,7 +1594,7 @@ test "buildExecutionContext enables interactive confirm transport when needed" {
 const ChunkReader = struct {
     bytes: []const u8,
     chunk_size: usize,
-    fn read(self: *@This(), out: []u8) !usize {
+    pub fn read(self: *@This(), out: []u8) !usize {
         const count = @min(out.len, self.bytes.len, self.chunk_size);
         @memcpy(out[0..count], self.bytes[0..count]);
         self.bytes = self.bytes[count..];

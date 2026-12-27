@@ -28,12 +28,12 @@
   </header>
 
   <main class="main">
-    <aside class="sidebar">
+    <aside class="sidebar" id="sidebar">
       <div class="sidebar-header">
         <span class="sidebar-title" id="recipeListLabel">Recipes</span>
         <span class="sidebar-count" id="recipeCount">0</span>
       </div>
-      <div class="search-box">
+      <div class="search-box" id="searchBox">
         <div class="search-field">
           <svg class="search-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <circle cx="11" cy="11" r="8"></circle>
@@ -56,13 +56,13 @@
       </div>
 
       <div id="detailPanel" class="detail-panel">
-        <div class="detail-header">
+        <div class="detail-header" id="detailHeader">
           <div class="detail-title-group">
             <span id="detailName" class="detail-name"></span>
             <span id="detailStatus" class="detail-status"></span>
             <span id="detailTime" class="detail-time"></span>
           </div>
-          <div class="action-bar">
+          <div class="action-bar" id="actionBar">
             <button type="button" id="runBtn" class="btn btn-primary" title="Run recipe (Enter)">
               <svg width="11" height="11" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true"><path d="M2.5 1.8v8.4L10 6 2.5 1.8z"/></svg>
               Run
@@ -103,7 +103,7 @@
       </div>
 
       <div id="outputSection" class="output-section" style="display:none;">
-        <div class="output-header">
+        <div class="output-header" id="outputHeader">
           <div class="output-header-left">
             <span class="output-title">Output</span>
             <span class="output-meta" id="outputCount"></span>
@@ -129,7 +129,7 @@
   </footer>
 </div>
 
-<div id="confirmOverlay" class="confirm-overlay" role="dialog" aria-modal="true" aria-labelledby="confirmTask" aria-describedby="confirmMessage">
+<dialog id="confirmOverlay" class="confirm-dialog" aria-labelledby="confirmTask" aria-describedby="confirmMessage">
   <div class="confirm-modal">
     <div class="confirm-header">
       <span class="confirm-badge">Confirm</span>
@@ -142,7 +142,7 @@
       <button type="button" class="btn btn-primary" id="confirmOkBtn">Continue</button>
     </div>
   </div>
-</div>
+</dialog>
 
 <script src="/app.js"></script>
 </body>

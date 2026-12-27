@@ -1,27 +1,10 @@
-// Jake Web UI client.
-// State flows one way: WebSocket messages mutate `taskState`, renderers read it.
-
-let ws = null;
-let reconnectAttempts = 0;
-
-let recipes = [];
-let selected = null;
-let taskState = {};
-// `running` identifies the recipe requested for the current execution. It is
-// deliberately separate from `activeTasks`: dependency execution may start
-// several recipes concurrently when Jake is invoked with -j.
-let running = null;
-let activeTasks = new Set();
-let runStateReady = false;
-let launchPending = null;
-let start = 0;
-let elapsedTimer = null;
-let statusResetTimer = null;
-let filter = '';
-let paramValues = {};
-let collapsedGroups = new Set();
-let pendingConfirm = null;
-let confirmRestoreFocus = null;
+// Jake Web UI client — zero-dependency reactive micro-layer.
+//
+// Architecture:
+//   1. `state` holds all UI and execution state in one plain object.
+//   2. `h()` builds XSS-safe DOM nodes without `innerHTML` string concatenation.
+//   3. `commit(...views)` flushes only the views affected by a state transition.
+//   4. `transport` abstracts WebSocket vs mock runners (used by the docs demo).
 
 const MAX_OUTPUT_LINES = 5000;
 const STATUS_RESET_MS = 15000;
@@ -31,223 +14,381 @@ const $ = s => document.querySelector(s);
 const $$ = s => document.querySelectorAll(s);
 
 // ============================================================================
+// Safe DOM Micro-Builder (h / svg)
+// ============================================================================
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+function appendChild(parent, child) {
+  if (child === null || child === undefined || child === false) return;
+  if (Array.isArray(child)) {
+    for (const item of child) appendChild(parent, item);
+    return;
+  }
+  parent.appendChild(
+    typeof child === 'string' || typeof child === 'number'
+      ? document.createTextNode(String(child))
+      : child
+  );
+}
+
+function h(tag, props, ...children) {
+  const el = document.createElement(tag);
+  if (props) {
+    for (const [key, value] of Object.entries(props)) {
+      if (value === null || value === undefined || value === false) continue;
+      if (key === 'className' || key === 'class') el.className = value;
+      else if (key === 'dataset') {
+        for (const [dk, dv] of Object.entries(value)) {
+          if (dv !== undefined && dv !== null) el.dataset[dk] = String(dv);
+        }
+      } else if (key === 'style' && typeof value === 'object') {
+        Object.assign(el.style, value);
+      } else if (key === 'value' && 'value' in el) {
+        el.value = value;
+      } else if (key === 'disabled') {
+        el.disabled = Boolean(value);
+      } else if (value === true) {
+        el.setAttribute(key, '');
+      } else {
+        el.setAttribute(key, String(value));
+      }
+    }
+  }
+  appendChild(el, children);
+  return el;
+}
+
+function svgEl(tag, attrs, ...children) {
+  const el = document.createElementNS ? document.createElementNS(SVG_NS, tag) : document.createElement(tag);
+  if (attrs) {
+    for (const [k, v] of Object.entries(attrs)) {
+      if (v !== undefined && v !== null) el.setAttribute(k, String(v));
+    }
+  }
+  appendChild(el, children);
+  return el;
+}
+
+function replaceChildren(node, ...children) {
+  const frag = document.createDocumentFragment();
+  appendChild(frag, children);
+  node.innerHTML = '';
+  node.appendChild(frag);
+}
+
+function playIcon(size = 11) {
+  return svgEl('svg', { width: size, height: size, viewBox: '0 0 12 12', fill: 'currentColor', 'aria-hidden': 'true' },
+    svgEl('path', { d: 'M2.5 1.8v8.4L10 6 2.5 1.8z' })
+  );
+}
+
+function chevronIcon() {
+  return svgEl('svg', { class: 'chevron', width: 10, height: 10, viewBox: '0 0 10 10', 'aria-hidden': 'true' },
+    svgEl('path', { d: 'M2 3 L5 6 L8 3', stroke: 'currentColor', 'stroke-width': '1.5', fill: 'none', 'stroke-linecap': 'round' })
+  );
+}
+
+// ============================================================================
+// Single State Store
+// ============================================================================
+
+const state = {
+  recipes: [],
+  selected: null,
+  taskState: {},
+  // `running` identifies the requested root recipe; `activeTasks` tracks all
+  // concurrently executing tasks when Jake runs with -j.
+  running: null,
+  activeTasks: new Set(),
+  runStateReady: false,
+  launchPending: null,
+  start: 0,
+  filter: '',
+  paramValues: {},
+  collapsedGroups: new Set(),
+  pendingConfirm: null,
+  connection: { status: 'disconnected', text: 'Connecting...' },
+};
+
+const timers = {
+  elapsed: null,
+  statusReset: null,
+  copyReset: null,
+};
+
+let transport = null;
+let confirmRestoreFocus = null;
+
+function launchIsLocked() {
+  return !state.runStateReady || !!state.running || !!state.launchPending;
+}
+
+function ensureTaskState(id) {
+  if (!state.taskState[id]) {
+    state.taskState[id] = { status: 'pending', duration: null, output: [] };
+  }
+  return state.taskState[id];
+}
+
+// Commit renders only the views affected by a transition, in deterministic order.
+const VIEW_ORDER = ['search', 'list', 'detail', 'output', 'status', 'confirm'];
+const VIEW_RENDERERS = {
+  search: renderSearchChrome,
+  list: () => renderRecipes(false),
+  listKeepFocus: () => renderRecipes(true),
+  detail: renderDetail,
+  output: renderOutput,
+  status: renderStatus,
+  confirm: renderConfirm,
+};
+
+function commit(...views) {
+  const dirty = new Set(views);
+  if (dirty.has('listKeepFocus')) dirty.delete('list');
+  for (const name of VIEW_ORDER) {
+    if (name === 'list' && dirty.has('listKeepFocus')) {
+      VIEW_RENDERERS.listKeepFocus();
+    } else if (dirty.has(name)) {
+      VIEW_RENDERERS[name]();
+    }
+  }
+}
+
+// ============================================================================
 // Persistence
 // ============================================================================
 
 function loadUiState() {
   try {
     const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}');
-    collapsedGroups = new Set(saved.collapsed || []);
-    paramValues = saved.params || {};
-    filter = saved.filter || '';
-    selected = saved.selected || null;
-    if (filter) $('#searchInput').value = filter;
-    syncSearchChrome();
+    state.collapsedGroups = new Set(saved.collapsed || []);
+    state.paramValues = saved.params || {};
+    state.filter = saved.filter || '';
+    state.selected = saved.selected || null;
+    if (state.filter) $('#searchInput').value = state.filter;
+    renderSearchChrome();
   } catch (e) { /* corrupt state is not worth breaking the UI over */ }
-}
-
-function syncSearchChrome() {
-  const kbd = $('#searchKbd');
-  const clear = $('#searchClear');
-  const hasFilter = filter.length > 0;
-  if (kbd) kbd.hidden = hasFilter;
-  if (clear) clear.hidden = !hasFilter;
 }
 
 function saveUiState() {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify({
-      collapsed: [...collapsedGroups],
-      params: paramValues,
-      filter,
-      selected
+      collapsed: [...state.collapsedGroups],
+      params: state.paramValues,
+      filter: state.filter,
+      selected: state.selected,
     }));
   } catch (e) { /* storage full/disabled — ignore */ }
 }
 
 // ============================================================================
-// WebSocket Connection
+// Transport Seam (WebSocket default, overridable for interactive demo)
 // ============================================================================
 
-function connect() {
-  const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
-  ws = new WebSocket(`${protocol}//${location.host}/ws`);
+function createWebSocketTransport() {
+  let ws = null;
+  let reconnectAttempts = 0;
+  let handlers = {};
 
-  ws.onopen = () => {
-    // An open socket alone does not say whether a previous browser tab still
-    // has a run in progress. The server sends an authoritative run_state after
-    // init; keep launch controls locked until it arrives.
-    runStateReady = false;
-    updateConnectionStatus('connected', 'Connected');
-    reconnectAttempts = 0;
-  };
+  function open() {
+    const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    ws = new WebSocket(`${protocol}//${location.host}/ws`);
+    ws.onopen = () => {
+      reconnectAttempts = 0;
+      handlers.onOpen?.();
+    };
+    ws.onclose = () => {
+      handlers.onClose?.();
+      const delay = Math.min(1000 * Math.pow(2, reconnectAttempts), 30000);
+      reconnectAttempts++;
+      setTimeout(open, delay);
+    };
+    ws.onerror = () => handlers.onError?.();
+    ws.onmessage = (event) => {
+      try {
+        handlers.onMessage?.(JSON.parse(event.data));
+      } catch (e) {
+        console.error('Invalid message:', event.data);
+      }
+    };
+  }
 
-  ws.onclose = () => {
-    pendingConfirm = null;
-    hideConfirm();
-    // A run may still be going on the server; we just can't see it anymore.
-    // Reset local run state so the UI doesn't stay locked forever.
-    if (running) {
-      appendTaskOutput(running, { type: 'warning', text: 'Connection lost — run state unknown' });
-      Object.keys(taskState).forEach(id => {
-        if (taskState[id].status === 'running') taskState[id].status = 'pending';
-      });
-      endRun();
-      renderRecipes(true);
-    }
-    activeTasks.clear();
-    launchPending = null;
-    runStateReady = false;
-    // The detail panel owns the Run/Dry Run/Stop controls. Refresh it now so
-    // a disconnected tab cannot retain a visible Stop button from its old run.
-    renderDetail();
-    updateConnectionStatus('disconnected', 'Disconnected');
-    const delay = Math.min(1000 * Math.pow(2, reconnectAttempts), 30000);
-    reconnectAttempts++;
-    setTimeout(connect, delay);
-  };
-
-  ws.onerror = () => {
-    updateConnectionStatus('disconnected', 'Error');
-  };
-
-  ws.onmessage = (event) => {
-    try {
-      const msg = JSON.parse(event.data);
-      handleServerMessage(msg);
-    } catch (e) {
-      console.error('Invalid message:', event.data);
-    }
+  return {
+    connect(h) { handlers = h; open(); },
+    send(payload) {
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify(payload));
+        return true;
+      }
+      return false;
+    },
+    isOpen: () => Boolean(ws && ws.readyState === WebSocket.OPEN),
+    rawSocket: () => ws,
   };
 }
+
+function connectTransport(customTransport) {
+  transport = customTransport || (typeof window !== 'undefined' && window.JAKE_WEBUI_TRANSPORT) || createWebSocketTransport();
+  transport.connect({
+    onOpen() {
+      // Keep launch controls locked until the server sends authoritative run_state.
+      state.runStateReady = false;
+      state.connection = { status: 'connected', text: 'Connected' };
+      commit('status');
+    },
+    onClose() {
+      state.pendingConfirm = null;
+      if (state.running) {
+        appendTaskOutput(state.running, { type: 'warning', text: 'Connection lost — run state unknown' });
+        for (const id of Object.keys(state.taskState)) {
+          if (state.taskState[id].status === 'running') state.taskState[id].status = 'pending';
+        }
+        endRun();
+      }
+      state.activeTasks.clear();
+      state.launchPending = null;
+      state.runStateReady = false;
+      state.connection = { status: 'disconnected', text: 'Disconnected' };
+      commit('listKeepFocus', 'detail', 'status', 'confirm');
+    },
+    onError() {
+      state.connection = { status: 'disconnected', text: 'Error' };
+      commit('status');
+    },
+    onMessage: handleServerMessage,
+  });
+}
+
+// ============================================================================
+// Server Message Reducer
+// ============================================================================
 
 function handleServerMessage(msg) {
   switch (msg.type) {
     case 'init':
-      recipes = (msg.recipes || []).map(r => ({
+      state.recipes = (msg.recipes || []).map(r => ({
         id: r.name,
         group: r.external || r.group || 'other',
         desc: r.desc || '',
         deps: r.deps || [],
         params: r.params || [],
         default: r.default || false,
-        cmd: r.cmd || []
+        cmd: r.cmd || [],
       }));
+      if (msg.path && $('#headerPath')) {
+        $('#headerPath').textContent = msg.path;
+      }
       initTaskState();
-      renderRecipes();
-      if (selected && !taskState[selected]) selected = null;
-      renderDetail();
-      updateConnectionStatus('connected', runStateReady ? 'Ready' : 'Synchronizing run state...');
+      if (state.selected && !state.taskState[state.selected]) state.selected = null;
+      state.connection = {
+        status: 'connected',
+        text: state.runStateReady ? 'Ready' : 'Synchronizing run state...',
+      };
+      commit('list', 'detail', 'status');
       break;
+
     case 'run_state':
       applyRunState(msg);
       break;
-    case 'task_start':
-      ensureTaskState(msg.name);
-      taskState[msg.name].status = 'running';
-      taskState[msg.name].duration = null;
-      // A task already listed in run_state can be a reconnecting task; do not
-      // erase local output in that case. Fresh task starts begin a new buffer.
-      if (!activeTasks.has(msg.name)) taskState[msg.name].output = [];
-      activeTasks.add(msg.name);
-      if (selected === msg.name) renderOutput();
+
+    case 'task_start': {
+      const task = ensureTaskState(msg.name);
+      task.status = 'running';
+      task.duration = null;
+      if (!state.activeTasks.has(msg.name)) task.output = [];
+      state.activeTasks.add(msg.name);
+      if (state.selected === msg.name) renderOutput();
       appendTaskOutput(msg.name, { type: 'task', text: `${msg.name}` });
       updateRecipeStatus(msg.name);
-      renderDetail();
-      updateStatus();
+      commit('detail', 'status');
       break;
+    }
+
     case 'command':
       if (msg.task) appendTaskOutput(msg.task, { type: 'cmd', text: msg.cmd });
       break;
+
     case 'output':
       if (msg.task) appendTaskOutput(msg.task, { type: msg.stderr ? 'error' : '', text: msg.line });
       break;
-    case 'task_complete':
-      ensureTaskState(msg.name);
-      activeTasks.delete(msg.name);
-      taskState[msg.name].status = msg.success ? 'success' : 'failed';
-      taskState[msg.name].duration = msg.duration_ms;
+
+    case 'task_complete': {
+      const task = ensureTaskState(msg.name);
+      state.activeTasks.delete(msg.name);
+      task.status = msg.success ? 'success' : 'failed';
+      task.duration = msg.duration_ms;
       appendTaskOutput(msg.name, {
         type: msg.success ? 'success' : 'error',
-        text: `${msg.success ? 'Completed' : 'Failed'} in ${fmt(msg.duration_ms)}`
+        text: `${msg.success ? 'Completed' : 'Failed'} in ${fmt(msg.duration_ms)}`,
       });
       updateRecipeStatus(msg.name);
-      renderDetail();
-      updateStatus();
+      commit('detail', 'status');
       break;
-    case 'summary':
-      // Summary completes result reporting, but server cleanup may still be
-      // running. run_state { running: false } is the sole lock-release event.
-      const summaryTarget = msg.recipe || running;
-      if (summaryTarget && taskState[summaryTarget]) {
+    }
+
+    case 'summary': {
+      // Summary completes result reporting; run_state { running: false } releases the lock.
+      const summaryTarget = msg.recipe || state.running;
+      if (summaryTarget && state.taskState[summaryTarget]) {
         appendTaskOutput(summaryTarget, {
           type: 'info',
-          text: `Summary: ${msg.tasks_run} tasks, ${msg.tasks_failed} failed, ${fmt(msg.total_ms)} total`
+          text: `Summary: ${msg.tasks_run} tasks, ${msg.tasks_failed} failed, ${fmt(msg.total_ms)} total`,
         });
       }
-      pendingConfirm = null;
-      hideConfirm();
-      renderDetail();
-      updateStatus();
+      state.pendingConfirm = null;
+      commit('detail', 'status', 'confirm');
       break;
-    case 'error':
-      // Request errors are scoped to this socket. They must never mark an
-      // already-running execution (possibly started by another tab) as failed;
-      // task_complete remains the authoritative failure signal.
-      const errorTarget = launchPending || selected || running;
+    }
+
+    case 'error': {
+      const errorTarget = state.launchPending || state.selected || state.running;
       if (errorTarget) appendTaskOutput(errorTarget, { type: 'error', text: msg.message || 'Unknown error' });
-      launchPending = null;
-      pendingConfirm = null;
-      hideConfirm();
-      renderDetail();
-      updateStatus();
+      state.launchPending = null;
+      state.pendingConfirm = null;
+      commit('detail', 'status', 'confirm');
       break;
+    }
+
     case 'confirm':
-      pendingConfirm = {
+      state.pendingConfirm = {
         confirmId: msg.confirmId,
         task: msg.task,
-        message: msg.message
+        message: msg.message,
       };
-      showConfirm();
-      updateStatus();
+      commit('status', 'confirm');
       break;
   }
 }
 
 function applyRunState(msg) {
-  runStateReady = true;
-  const names = Array.isArray(msg.active_tasks) ? msg.active_tasks.filter(name => typeof name === 'string') : [];
-  activeTasks = new Set(names);
+  state.runStateReady = true;
+  const names = Array.isArray(msg.active_tasks) ? msg.active_tasks.filter(n => typeof n === 'string') : [];
+  state.activeTasks = new Set(names);
 
   if (msg.running) {
-    const recipe = typeof msg.recipe === 'string' && msg.recipe ? msg.recipe : (running || null);
-    launchPending = null;
+    const recipe = typeof msg.recipe === 'string' && msg.recipe ? msg.recipe : (state.running || null);
+    state.launchPending = null;
     if (recipe) {
-      if (running !== recipe || !elapsedTimer) {
+      if (state.running !== recipe || !timers.elapsed) {
         beginRun(recipe, Number.isFinite(msg.started_ms) ? msg.started_ms : Date.now());
       } else if (Number.isFinite(msg.started_ms)) {
-        start = msg.started_ms;
+        state.start = msg.started_ms;
       }
     }
-    activeTasks.forEach(name => {
-      ensureTaskState(name);
-      taskState[name].status = 'running';
-      taskState[name].duration = null;
+    state.activeTasks.forEach(name => {
+      const task = ensureTaskState(name);
+      task.status = 'running';
+      task.duration = null;
       updateRecipeStatus(name);
     });
   } else {
-    launchPending = null;
-    if (running) endRun();
-    activeTasks.clear();
+    state.launchPending = null;
+    if (state.running) endRun();
+    state.activeTasks.clear();
   }
 
-  renderDetail();
-  updateStatus();
-}
-
-function updateConnectionStatus(state, text) {
-  $('#statusDot').className = 'status-dot ' + state;
-  $('#statusText').textContent = text;
+  commit('detail', 'status');
 }
 
 // ============================================================================
@@ -255,103 +396,199 @@ function updateConnectionStatus(state, text) {
 // ============================================================================
 
 function beginRun(id, startedMs = Date.now()) {
-  clearTimeout(statusResetTimer);
+  clearTimeout(timers.statusReset);
   clearStaleStatuses(id);
-  running = id;
-  start = startedMs;
-  clearInterval(elapsedTimer);
-  elapsedTimer = setInterval(() => {
-    $('#elapsed').textContent = fmt(Date.now() - start);
+  state.running = id;
+  state.start = startedMs;
+  clearInterval(timers.elapsed);
+  timers.elapsed = setInterval(() => {
+    $('#elapsed').textContent = fmt(Date.now() - state.start);
   }, 100);
 }
 
 function endRun() {
-  running = null;
-  clearInterval(elapsedTimer);
-  elapsedTimer = null;
+  state.running = null;
+  clearInterval(timers.elapsed);
+  timers.elapsed = null;
   scheduleStatusReset();
 }
 
-function launchIsLocked() {
-  return !runStateReady || !!running || !!launchPending;
-}
-
-// Results from a previous run shouldn't linger: reset every finished recipe
-// (except the one about to run) back to idle so ✓/✗ always refer to the
-// current run.
 function clearStaleStatuses(exceptId) {
   let changed = false;
-  Object.keys(taskState).forEach(id => {
-    if (id === exceptId) return;
-    const s = taskState[id];
+  for (const id of Object.keys(state.taskState)) {
+    if (id === exceptId) continue;
+    const s = state.taskState[id];
     if (s.status === 'success' || s.status === 'failed') {
       s.status = 'pending';
       s.duration = null;
       changed = true;
       updateRecipeStatus(id);
     }
-  });
-  if (changed && selected) renderDetail();
+  }
+  if (changed && state.selected) renderDetail();
 }
 
-// After a quiet period, drift the whole UI back to its idle state.
 function scheduleStatusReset() {
-  clearTimeout(statusResetTimer);
-  statusResetTimer = setTimeout(() => {
-    if (running) return;
+  clearTimeout(timers.statusReset);
+  timers.statusReset = setTimeout(() => {
+    if (state.running) return;
     clearStaleStatuses(null);
     $('#elapsed').textContent = '0.00s';
-    updateStatus();
+    renderStatus();
   }, STATUS_RESET_MS);
 }
 
-// ============================================================================
-// Initialization
-// ============================================================================
-
 function initTaskState() {
-  const previousTaskState = taskState;
-  const previousParamValues = paramValues;
-  const nextTaskState = {};
-  const nextParamValues = {};
+  const prevTasks = state.taskState;
+  const prevParams = state.paramValues;
+  const nextTasks = {};
+  const nextParams = {};
 
-  recipes.forEach(r => {
-    nextTaskState[r.id] = previousTaskState[r.id] || { status: 'pending', duration: null, output: [] };
-    nextParamValues[r.id] = {};
+  state.recipes.forEach(r => {
+    nextTasks[r.id] = prevTasks[r.id] || { status: 'pending', duration: null, output: [] };
+    nextParams[r.id] = {};
     if (r.params) {
       r.params.forEach(p => {
-        const previous = previousParamValues[r.id]?.[p.name];
-        nextParamValues[r.id][p.name] = previous !== undefined ? previous : (p.default || '');
+        const previous = prevParams[r.id]?.[p.name];
+        nextParams[r.id][p.name] = previous !== undefined ? previous : (p.default || '');
       });
     }
   });
 
-  taskState = nextTaskState;
-  paramValues = nextParamValues;
+  state.taskState = nextTasks;
+  state.paramValues = nextParams;
 
-  if (selected && !taskState[selected]) {
-    selected = recipes[0]?.id || null;
+  if (state.selected && !state.taskState[state.selected]) {
+    state.selected = state.recipes[0]?.id || null;
   }
-  if (running && !taskState[running]) {
+  if (state.running && !state.taskState[state.running]) {
     endRun();
   }
 }
 
-function ensureTaskState(id) {
-  if (!taskState[id]) {
-    taskState[id] = { status: 'pending', duration: null, output: [] };
-  }
-}
-
 function appendTaskOutput(id, entry) {
-  ensureTaskState(id);
-  const out = taskState[id].output;
+  const out = ensureTaskState(id).output;
   out.push(entry);
   const overflow = out.length - MAX_OUTPUT_LINES;
   if (overflow > 0) out.splice(0, overflow);
-  if (selected === id) {
+  if (state.selected === id) {
     appendOutputLine(entry, overflow > 0);
   }
+}
+
+// ============================================================================
+// Actions
+// ============================================================================
+
+function selectRecipe(id) {
+  if (state.selected === id) return;
+
+  const prevEl = $(`.recipe[data-id="${cssEscape(state.selected)}"]`);
+  if (prevEl) {
+    prevEl.classList.remove('selected');
+    prevEl.setAttribute('aria-selected', 'false');
+  }
+
+  state.selected = id;
+
+  const newEl = $(`.recipe[data-id="${cssEscape(id)}"]`);
+  if (newEl) {
+    newEl.classList.add('selected');
+    newEl.setAttribute('aria-selected', 'true');
+  }
+
+  commit('detail', 'output');
+  saveUiState();
+}
+
+function toggleGroup(group) {
+  if (state.collapsedGroups.has(group)) state.collapsedGroups.delete(group);
+  else state.collapsedGroups.add(group);
+  commit('listKeepFocus');
+  saveUiState();
+}
+
+function runSelected(dryRun = false) {
+  if (state.selected) runRecipe(state.selected, dryRun);
+}
+
+function runRecipe(id, dryRun = false) {
+  if (!state.taskState[id] || state.taskState[id].status === 'running' || launchIsLocked()) return;
+
+  selectRecipe(id);
+
+  const s = state.taskState[id];
+  s.duration = null;
+  s.output = [];
+  state.launchPending = id;
+
+  updateRecipeStatus(id);
+  commit('detail', 'output', 'status');
+
+  const params = state.paramValues[id] || {};
+  if (!transport || !transport.send({ action: 'run', recipe: id, params, dryRun })) {
+    appendTaskOutput(id, { type: 'error', text: 'Not connected to server' });
+    s.status = 'failed';
+    state.launchPending = null;
+    endRun();
+    updateRecipeStatus(id);
+    commit('detail', 'status');
+  }
+}
+
+function stopRunning() {
+  if (!state.running) return;
+
+  const id = state.running;
+  state.pendingConfirm = null;
+
+  if (transport && transport.send({ action: 'stop' })) {
+    appendTaskOutput(id, { type: 'warning', text: 'Stopping...' });
+    commit('status', 'confirm');
+    return;
+  }
+
+  const s = state.taskState[id];
+  s.status = 'failed';
+  s.duration = Date.now() - state.start;
+  appendTaskOutput(id, { type: 'error', text: 'Stopped by user' });
+  endRun();
+  updateRecipeStatus(id);
+  commit('detail', 'status', 'confirm');
+}
+
+function respondConfirm(approved) {
+  if (!state.pendingConfirm) return;
+  transport?.send({
+    action: 'confirm',
+    confirmId: state.pendingConfirm.confirmId,
+    approved,
+  });
+  state.pendingConfirm = null;
+  commit('status', 'confirm');
+}
+
+function clearOutput() {
+  if (state.selected && state.taskState[state.selected]) {
+    state.taskState[state.selected].output = [];
+    renderOutput();
+  }
+}
+
+function copyOutput() {
+  if (!state.selected || !state.taskState[state.selected]) return;
+  const text = state.taskState[state.selected].output.map(l => l.text).join('\n');
+  const btn = $('#copyBtn');
+  Promise.resolve(navigator.clipboard.writeText(text)).then(() => {
+    if (!btn) return;
+    btn.textContent = 'Copied';
+    btn.classList.add('copied');
+    clearTimeout(timers.copyReset);
+    timers.copyReset = setTimeout(() => {
+      btn.textContent = 'Copy';
+      btn.classList.remove('copied');
+    }, 1500);
+  }).catch(() => {});
 }
 
 // ============================================================================
@@ -360,26 +597,22 @@ function appendTaskOutput(id, entry) {
 
 function setupEvents() {
   $('#searchInput').addEventListener('input', e => {
-    filter = e.target.value.toLowerCase();
-    syncSearchChrome();
-    renderRecipes();
+    state.filter = e.target.value.toLowerCase();
+    commit('search', 'list');
     saveUiState();
   });
 
   const searchClear = $('#searchClear');
   if (searchClear) {
     searchClear.addEventListener('click', () => {
-      filter = '';
+      state.filter = '';
       $('#searchInput').value = '';
-      syncSearchChrome();
-      renderRecipes();
+      commit('search', 'list');
       saveUiState();
       $('#searchInput').focus();
     });
   }
 
-  // Recipe list: one set of delegated listeners instead of per-item inline
-  // handlers (inline handlers break on names containing quotes/backslashes).
   const list = $('#recipeList');
   list.addEventListener('click', e => {
     const play = e.target.closest('.recipe-play');
@@ -408,13 +641,13 @@ function setupEvents() {
 
   $('#paramsList').addEventListener('input', e => {
     const input = e.target.closest('.param-input');
-    if (input && selected) {
-      paramValues[selected][input.dataset.param] = input.value;
+    if (input && state.selected) {
+      state.paramValues[state.selected][input.dataset.param] = input.value;
       saveUiState();
     }
   });
 
-  $('#runBtn').addEventListener('click', () => runSelected());
+  $('#runBtn').addEventListener('click', () => runSelected(false));
   $('#dryRunBtn').addEventListener('click', () => runSelected(true));
   $('#stopBtn').addEventListener('click', stopRunning);
   $('#copyBtn').addEventListener('click', copyOutput);
@@ -422,26 +655,10 @@ function setupEvents() {
   $('#confirmCancelBtn').addEventListener('click', () => respondConfirm(false));
   $('#confirmOkBtn').addEventListener('click', () => respondConfirm(true));
 
-  // Clicking the dimmed backdrop must not drop focus behind the modal.
-  $('#confirmOverlay').addEventListener('mousedown', e => {
-    if (e.target === e.currentTarget) {
-      e.preventDefault();
-      $('#confirmCancelBtn').focus();
-    }
-  });
-
-  // Keep keyboard focus inside the confirm dialog while it is open.
-  $('#confirmOverlay').addEventListener('keydown', e => {
-    if (e.key !== 'Tab') return;
-    const cancel = $('#confirmCancelBtn');
-    const ok = $('#confirmOkBtn');
-    if (e.shiftKey && document.activeElement === cancel) {
-      e.preventDefault();
-      ok.focus();
-    } else if (!e.shiftKey && document.activeElement === ok) {
-      e.preventDefault();
-      cancel.focus();
-    }
+  // Native <dialog> cancel event fires on Escape — decline cleanly.
+  $('#confirmOverlay').addEventListener('cancel', e => {
+    e.preventDefault();
+    respondConfirm(false);
   });
 
   setupKeyboard();
@@ -449,9 +666,7 @@ function setupEvents() {
 
 function setupKeyboard() {
   document.addEventListener('keydown', e => {
-    if (pendingConfirm) {
-      // Dialog owns the keyboard: Escape declines, Enter activates the
-      // focused button (Cancel by default) — no global "Enter approves".
+    if (state.pendingConfirm) {
       if (e.key === 'Escape') {
         e.preventDefault();
         respondConfirm(false);
@@ -459,30 +674,27 @@ function setupKeyboard() {
       return;
     }
 
-    // Ctrl+K: Focus search
     if ((e.ctrlKey || e.metaKey) && e.key === 'k') {
       e.preventDefault();
       $('#searchInput').focus();
       return;
     }
 
-    const isInput = document.activeElement.tagName === 'INPUT' ||
-                    document.activeElement.tagName === 'TEXTAREA';
+    const active = document.activeElement;
+    const isInput = active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA');
 
-    // Escape: blur inputs, else stop the running task
     if (e.key === 'Escape') {
       if (isInput) {
-        document.activeElement.blur();
-      } else if (running) {
+        active.blur();
+      } else if (state.running) {
         stopRunning();
-      } else {
-        document.activeElement.blur();
+      } else if (active) {
+        active.blur();
       }
       return;
     }
 
-    // If search focused, arrow down goes to first recipe
-    if (document.activeElement === $('#searchInput')) {
+    if (active === $('#searchInput')) {
       if (e.key === 'ArrowDown') {
         e.preventDefault();
         const first = $('.recipe');
@@ -493,31 +705,21 @@ function setupKeyboard() {
 
     if (isInput) return;
 
-    // Navigation through recipe list
     const recipeEls = [...$$('.recipe')];
-    const current = document.activeElement;
-    const idx = recipeEls.indexOf(current);
+    const idx = recipeEls.indexOf(active);
 
     if (e.key === 'ArrowDown' || e.key === 'j') {
       e.preventDefault();
       if (!recipeEls.length) return;
-      if (idx === -1 || idx === recipeEls.length - 1) {
-        recipeEls[0].focus();
-      } else {
-        recipeEls[idx + 1].focus();
-      }
+      recipeEls[idx === -1 || idx === recipeEls.length - 1 ? 0 : idx + 1].focus();
     } else if (e.key === 'ArrowUp' || e.key === 'k') {
       e.preventDefault();
       if (!recipeEls.length) return;
-      if (idx <= 0) {
-        recipeEls[recipeEls.length - 1].focus();
-      } else {
-        recipeEls[idx - 1].focus();
-      }
-    } else if (e.key === 'Enter' && selected) {
-      const isOnRecipe = current.classList && current.classList.contains('recipe');
-      const isOnButton = current.tagName === 'BUTTON';
-      if (isOnRecipe || (!isOnButton && selected)) {
+      recipeEls[idx <= 0 ? recipeEls.length - 1 : idx - 1].focus();
+    } else if (e.key === 'Enter' && state.selected) {
+      const isOnRecipe = active?.classList?.contains?.('recipe');
+      const isOnButton = active?.tagName === 'BUTTON';
+      if (isOnRecipe || !isOnButton) {
         e.preventDefault();
         runSelected(e.shiftKey);
       }
@@ -526,72 +728,94 @@ function setupKeyboard() {
 }
 
 // ============================================================================
-// Recipe List Rendering
+// Renderers (Pure projections of `state`)
 // ============================================================================
 
-function toggleGroup(group) {
-  if (collapsedGroups.has(group)) {
-    collapsedGroups.delete(group);
-  } else {
-    collapsedGroups.add(group);
-  }
-  renderRecipes(true);
-  saveUiState();
+function renderSearchChrome() {
+  const kbd = $('#searchKbd');
+  const clear = $('#searchClear');
+  const hasFilter = state.filter.length > 0;
+  if (kbd) kbd.hidden = hasFilter;
+  if (clear) clear.hidden = !hasFilter;
+}
+
+function statusIconNode(status) {
+  if (status === 'running') return h('span', { className: 'spinner' });
+  if (status === 'success') return '\u2713';
+  if (status === 'failed') return '\u2717';
+  return '\u25CB';
 }
 
 function renderRecipes(restoreFocus = false) {
   const focusedId = document.activeElement?.dataset?.id;
 
-  const filtered = recipes.filter(r =>
-    r.id.toLowerCase().includes(filter) ||
-    (r.desc && r.desc.toLowerCase().includes(filter)) ||
-    (r.group && r.group.toLowerCase().includes(filter))
+  const filtered = state.recipes.filter(r =>
+    r.id.toLowerCase().includes(state.filter) ||
+    (r.desc && r.desc.toLowerCase().includes(state.filter)) ||
+    (r.group && r.group.toLowerCase().includes(state.filter))
   );
 
-  $('#recipeCount').textContent = filtered.length;
+  $('#recipeCount').textContent = String(filtered.length);
 
   const groups = {};
   filtered.forEach(r => {
-    if (!groups[r.group]) groups[r.group] = [];
-    groups[r.group].push(r);
+    (groups[r.group] ||= []).push(r);
   });
 
-  let html = '';
   const sortedGroups = Object.keys(groups).sort((a, b) => {
-    // External groups (Makefile, Justfile) go last
     const aExt = a === 'Makefile' || a === 'Justfile';
     const bExt = b === 'Makefile' || b === 'Justfile';
     if (aExt && !bExt) return 1;
     if (!aExt && bExt) return -1;
     return a.localeCompare(b);
   });
-  for (const group of sortedGroups) {
-    const items = groups[group];
-    const isCollapsed = collapsedGroups.has(group);
-    html += `<div class="recipe-group${isCollapsed ? ' collapsed' : ''}">`;
-    html += `<div class="recipe-group-title" data-group="${escapeHtml(group)}" role="button" aria-expanded="${!isCollapsed}"><svg class="chevron" width="10" height="10" viewBox="0 0 10 10"><path d="M2 3 L5 6 L8 3" stroke="currentColor" stroke-width="1.5" fill="none" stroke-linecap="round"/></svg><span>${escapeHtml(group)}</span><span class="recipe-group-count">${items.length}</span></div>`;
-    items.forEach(r => {
-      const s = taskState[r.id] || { status: 'pending' };
-      const badges = [];
-      if (r.default) badges.push('<span class="recipe-badge default">default</span>');
 
-      html += `
-        <div class="recipe ${selected === r.id ? 'selected' : ''}"
-             data-id="${escapeHtml(r.id)}"
-             tabindex="0"
-             role="option"
-             aria-selected="${selected === r.id}">
-          <span class="recipe-icon ${s.status}">${statusIcon(s.status)}</span>
-          <span class="recipe-name">${escapeHtml(r.id)}</span>
-          ${badges.join('')}
-          <button type="button" class="recipe-play" tabindex="-1" title="Run" aria-label="Run ${escapeHtml(r.id)}">&#9654;</button>
-        </div>
-      `;
-    });
-    html += `</div>`;
+  const listEl = $('#recipeList');
+  if (!sortedGroups.length) {
+    replaceChildren(listEl, h('div', { className: 'recipe-empty' }, 'No recipes match filter'));
+    return;
   }
 
-  $('#recipeList').innerHTML = html || '<div class="recipe-empty">No recipes match filter</div>';
+  const groupNodes = sortedGroups.map(group => {
+    const items = groups[group];
+    const isCollapsed = state.collapsedGroups.has(group);
+    return h('div', { className: `recipe-group${isCollapsed ? ' collapsed' : ''}` },
+      h('div', {
+        className: 'recipe-group-title',
+        dataset: { group },
+        role: 'button',
+        'aria-expanded': String(!isCollapsed),
+      },
+        chevronIcon(),
+        h('span', null, group),
+        h('span', { className: 'recipe-group-count' }, items.length)
+      ),
+      items.map(r => {
+        const s = state.taskState[r.id] || { status: 'pending' };
+        const isSelected = state.selected === r.id;
+        return h('div', {
+          className: `recipe${isSelected ? ' selected' : ''}`,
+          dataset: { id: r.id },
+          tabindex: '0',
+          role: 'option',
+          'aria-selected': String(isSelected),
+        },
+          h('span', { className: `recipe-icon ${s.status}` }, statusIconNode(s.status)),
+          h('span', { className: 'recipe-name' }, r.id),
+          r.default ? h('span', { className: 'recipe-badge default' }, 'default') : null,
+          h('button', {
+            type: 'button',
+            className: 'recipe-play',
+            tabindex: '-1',
+            title: 'Run',
+            'aria-label': `Run ${r.id}`,
+          }, '\u25B6')
+        );
+      })
+    );
+  });
+
+  replaceChildren(listEl, groupNodes);
 
   if (restoreFocus && focusedId) {
     const el = $(`.recipe[data-id="${cssEscape(focusedId)}"]`);
@@ -599,168 +823,133 @@ function renderRecipes(restoreFocus = false) {
   }
 }
 
-function statusIcon(status) {
-  return status === 'running' ? '<span class="spinner"></span>' :
-         status === 'success' ? '&#10003;' :
-         status === 'failed' ? '&#10007;' : '&#9675;';
-}
-
-// Update just the status icon for a recipe without full re-render
 function updateRecipeStatus(id) {
   const el = $(`.recipe[data-id="${cssEscape(id)}"]`);
   if (!el) return;
 
-  const s = taskState[id] || { status: 'pending' };
+  const s = state.taskState[id] || { status: 'pending' };
   const iconEl = el.querySelector('.recipe-icon');
-  if (!iconEl) return;
-
-  iconEl.className = `recipe-icon ${s.status}`;
-  iconEl.innerHTML = statusIcon(s.status);
-
-  el.classList.toggle('selected', selected === id);
-  el.setAttribute('aria-selected', selected === id);
-}
-
-function selectRecipe(id) {
-  if (selected === id) return;
-
-  const prevEl = $(`.recipe[data-id="${cssEscape(selected)}"]`);
-  if (prevEl) {
-    prevEl.classList.remove('selected');
-    prevEl.setAttribute('aria-selected', 'false');
+  if (iconEl) {
+    iconEl.className = `recipe-icon ${s.status}`;
+    replaceChildren(iconEl, statusIconNode(s.status));
   }
 
-  selected = id;
-
-  const newEl = $(`.recipe[data-id="${cssEscape(id)}"]`);
-  if (newEl) {
-    newEl.classList.add('selected');
-    newEl.setAttribute('aria-selected', 'true');
-  }
-
-  renderDetail();
-  saveUiState();
+  el.classList.toggle('selected', state.selected === id);
+  el.setAttribute('aria-selected', String(state.selected === id));
 }
-
-// ============================================================================
-// Detail Panel Rendering
-// ============================================================================
 
 function renderDetail() {
-  if (!selected) {
+  if (!state.selected) {
     $('#detailPanel').classList.remove('visible');
     $('#emptyState').style.display = 'flex';
     $('#outputSection').style.display = 'none';
     return;
   }
 
-  const r = recipes.find(x => x.id === selected);
+  const r = state.recipes.find(x => x.id === state.selected);
   if (!r) return;
 
-  const s = taskState[selected] || { status: 'pending', output: [] };
+  const s = state.taskState[state.selected] || { status: 'pending', output: [] };
 
   $('#emptyState').style.display = 'none';
   $('#detailPanel').classList.add('visible');
   $('#outputSection').style.display = 'flex';
 
-  // Header
   $('#detailName').textContent = r.id;
 
   const statusClass = s.status === 'pending' ? '' : s.status;
-  const statusText = s.status === 'pending' ? 'Not run' :
-                     s.status === 'running' ? 'Running...' :
-                     s.status === 'success' ? 'Completed' : 'Failed';
-  $('#detailStatus').className = 'detail-status ' + statusClass;
+  const statusText = s.status === 'pending' ? 'Not run'
+    : s.status === 'running' ? 'Running...'
+    : s.status === 'success' ? 'Completed' : 'Failed';
+  $('#detailStatus').className = statusClass ? `detail-status ${statusClass}` : 'detail-status';
   $('#detailStatus').textContent = statusText;
   $('#detailTime').textContent = s.duration != null ? fmt(s.duration) : '';
 
-  // Body
   $('#detailDesc').textContent = r.desc || 'No description';
 
-  // Dependencies
   if (r.deps && r.deps.length) {
-    $('#detailDeps').innerHTML = `<div class="dep-list">${r.deps.map(d =>
-      `<button type="button" class="dep-badge" data-dep="${escapeHtml(d)}">${escapeHtml(d)}</button>`
-    ).join('')}</div>`;
+    replaceChildren($('#detailDeps'),
+      h('div', { className: 'dep-list' },
+        r.deps.map(d => h('button', { type: 'button', className: 'dep-badge', dataset: { dep: d } }, d))
+      )
+    );
   } else {
-    $('#detailDeps').innerHTML = '<span style="color:var(--text-muted);font-style:italic">none</span>';
+    replaceChildren($('#detailDeps'),
+      h('span', { style: { color: 'var(--text-muted)', fontStyle: 'italic' } }, 'none')
+    );
   }
 
-  // Group
-  $('#detailGroup').innerHTML = `<span class="group-pill">${escapeHtml(r.group)}</span>`;
+  replaceChildren($('#detailGroup'), h('span', { className: 'group-pill' }, r.group));
 
-  // Parameters
   if (r.params && r.params.length) {
     $('#paramsSection').style.display = 'block';
-    $('#paramsList').innerHTML = r.params.map(p => `
-      <div class="param-row">
-        <span class="param-name">${escapeHtml(p.name)}</span>
-        <input type="text"
-               class="param-input"
-               data-param="${escapeHtml(p.name)}"
-               value="${escapeHtml(paramValues[r.id]?.[p.name] || '')}"
-               placeholder="${escapeHtml(p.default || 'required')}"
-               aria-label="Parameter ${escapeHtml(p.name)}">
-        ${p.default ? `<span class="param-default">default: ${escapeHtml(p.default)}</span>` : ''}
-      </div>
-    `).join('');
+    replaceChildren($('#paramsList'),
+      r.params.map(p => h('div', { className: 'param-row' },
+        h('span', { className: 'param-name' }, p.name),
+        h('input', {
+          type: 'text',
+          className: 'param-input',
+          dataset: { param: p.name },
+          value: state.paramValues[r.id]?.[p.name] || '',
+          placeholder: p.default || 'required',
+          'aria-label': `Parameter ${p.name}`,
+        }),
+        p.default ? h('span', { className: 'param-default' }, `default: ${p.default}`) : null
+      ))
+    );
   } else {
     $('#paramsSection').style.display = 'none';
   }
 
-  // Commands
   if (r.cmd && r.cmd.length) {
-    const cmdHtml = r.cmd.map(c => `<div class="cmd-line">${highlightCmd(c)}</div>`).join('');
-    $('#cmdBlock').innerHTML = `<div class="detail-label">Commands</div><div class="cmd-content">${cmdHtml}</div>`;
+    replaceChildren($('#cmdBlock'),
+      h('div', { className: 'detail-label' }, 'Commands'),
+      h('div', { className: 'cmd-content' }, r.cmd.map(renderCmdLine))
+    );
     $('#cmdBlock').style.display = 'flex';
   } else {
     $('#cmdBlock').style.display = 'none';
   }
 
-  // Buttons
-  $('#runBtn').innerHTML = s.status === 'running'
-    ? '<span class="spinner"></span> Running...'
-    : '<svg width="11" height="11" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true"><path d="M2.5 1.8v8.4L10 6 2.5 1.8z"/></svg> Run';
-  $('#runBtn').disabled = launchIsLocked();
+  const runBtn = $('#runBtn');
+  replaceChildren(
+    runBtn,
+    s.status === 'running'
+      ? [h('span', { className: 'spinner' }), ' Running...']
+      : [playIcon(11), ' Run']
+  );
+  runBtn.disabled = launchIsLocked();
   $('#dryRunBtn').disabled = launchIsLocked();
-  $('#stopBtn').style.display = running ? 'inline-flex' : 'none';
-
-  renderOutput();
+  $('#stopBtn').style.display = state.running ? 'inline-flex' : 'none';
 }
 
-// Single-pass command highlighter: comments win over strings, vars, and keywords.
-function highlightCmd(line) {
+function renderCmdLine(line) {
   if (/^\s*#/.test(line)) {
-    return `<span class="comment">${escapeHtml(line)}</span>`;
+    return h('div', { className: 'cmd-line' }, h('span', { className: 'comment' }, line));
   }
-  let html = '';
+  const nodes = [];
   let rest = line;
   const token = /("[^"]*"|'[^']*')|(\{\{[^}]+\}\}|\$[A-Za-z_][A-Za-z0-9_]*)|(@\w+)/;
   while (rest.length) {
     const m = rest.match(token);
-    if (!m) { html += escapeHtml(rest); break; }
-    html += escapeHtml(rest.slice(0, m.index));
-    if (m[1]) html += `<span class="string">${escapeHtml(m[1])}</span>`;
-    else if (m[2]) html += `<span class="variable">${escapeHtml(m[2])}</span>`;
-    else html += `<span class="keyword">${escapeHtml(m[3])}</span>`;
+    if (!m) { nodes.push(rest); break; }
+    if (m.index > 0) nodes.push(rest.slice(0, m.index));
+    if (m[1]) nodes.push(h('span', { className: 'string' }, m[1]));
+    else if (m[2]) nodes.push(h('span', { className: 'variable' }, m[2]));
+    else nodes.push(h('span', { className: 'keyword' }, m[3]));
     rest = rest.slice(m.index + m[0].length);
   }
-  return html;
+  return h('div', { className: 'cmd-line' }, nodes);
 }
 
 // ============================================================================
-// Output Rendering
+// Output Rendering (O(1) streaming append fast path)
 // ============================================================================
 
 function outputLineEl(entry) {
-  const div = document.createElement('div');
-  if (entry.type === 'task') {
-    div.className = 'out-task';
-  } else {
-    div.className = 'out-line' + (entry.type ? ' ' + entry.type : '');
-  }
-  div.textContent = entry.text;
-  return div;
+  return h('div', {
+    className: entry.type === 'task' ? 'out-task' : (entry.type ? `out-line ${entry.type}` : 'out-line'),
+  }, entry.text);
 }
 
 function outputIsSticky(out) {
@@ -770,12 +959,10 @@ function outputIsSticky(out) {
 function updateOutputCount() {
   const el = $('#outputCount');
   if (!el) return;
-  const count = (selected && taskState[selected]?.output?.length) || 0;
+  const count = (state.selected && state.taskState[state.selected]?.output?.length) || 0;
   el.textContent = count > 0 ? `${count} ${count === 1 ? 'line' : 'lines'}` : '';
 }
 
-// Append one line instead of rebuilding the whole pane per message; only
-// follow the tail if the user hasn't scrolled up.
 function appendOutputLine(entry, trimmed) {
   const out = $('#output');
   const placeholder = out.querySelector('.out-line.muted');
@@ -789,129 +976,51 @@ function appendOutputLine(entry, trimmed) {
 }
 
 function renderOutput() {
-  if (!selected) return;
-  const s = taskState[selected] || { output: [] };
+  if (!state.selected) return;
+  const s = state.taskState[state.selected] || { output: [] };
   const out = $('#output');
 
   if (!s.output || s.output.length === 0) {
-    out.innerHTML = '<div class="out-line muted">No output yet. Press Enter or click Run to execute.</div>';
+    replaceChildren(out, h('div', { className: 'out-line muted' }, 'No output yet. Press Enter or click Run to execute.'));
     updateOutputCount();
     return;
   }
 
-  const frag = document.createDocumentFragment();
-  s.output.forEach(l => frag.appendChild(outputLineEl(l)));
-  out.innerHTML = '';
-  out.appendChild(frag);
+  replaceChildren(out, s.output.map(outputLineEl));
   out.scrollTop = out.scrollHeight;
   updateOutputCount();
 }
 
-function clearOutput() {
-  if (selected && taskState[selected]) {
-    taskState[selected].output = [];
-    renderOutput();
-  }
-}
-
-let copyResetTimer = null;
-function copyOutput() {
-  if (!selected || !taskState[selected]) return;
-  const text = taskState[selected].output.map(l => l.text).join('\n');
-  const btn = $('#copyBtn');
-  Promise.resolve(navigator.clipboard.writeText(text)).then(() => {
-    if (!btn) return;
-    btn.textContent = 'Copied';
-    btn.classList.add('copied');
-    clearTimeout(copyResetTimer);
-    copyResetTimer = setTimeout(() => {
-      btn.textContent = 'Copy';
-      btn.classList.remove('copied');
-    }, 1500);
-  }).catch(() => {});
-}
-
 // ============================================================================
-// Running Tasks
+// Status & Confirm Dialog Renderers
 // ============================================================================
 
-function runSelected(dryRun = false) {
-  if (!selected) return;
-  runRecipe(selected, dryRun);
-}
-
-function runRecipe(id, dryRun = false) {
-  if (!taskState[id] || taskState[id].status === 'running' || launchIsLocked()) return;
-
-  selectRecipe(id);
-
-  const s = taskState[id];
-  s.duration = null;
-  s.output = [];
-  launchPending = id;
-
-  updateRecipeStatus(id);
-  renderDetail();
-  updateStatus();
-
-  if (ws && ws.readyState === WebSocket.OPEN) {
-    const params = paramValues[id] || {};
-    ws.send(JSON.stringify({ action: 'run', recipe: id, params, dryRun }));
-    // Server responds with task_start, output, task_complete, summary.
-  } else {
-    appendTaskOutput(id, { type: 'error', text: 'Not connected to server' });
-    s.status = 'failed';
-    launchPending = null;
-    endRun();
-    updateRecipeStatus(id);
-    renderDetail();
-    updateStatus();
-  }
-}
-
-function stopRunning() {
-  if (!running) return;
-
-  const id = running;
-  pendingConfirm = null;
-  hideConfirm();
-
-  if (ws && ws.readyState === WebSocket.OPEN) {
-    ws.send(JSON.stringify({ action: 'stop' }));
-    appendTaskOutput(id, { type: 'warning', text: 'Stopping...' });
-    updateStatus();
-    return;
-  }
-
-  const s = taskState[id];
-  s.status = 'failed';
-  s.duration = Date.now() - start;
-  appendTaskOutput(id, { type: 'error', text: 'Stopped by user' });
-  endRun();
-  updateRecipeStatus(id);
-  renderDetail();
-  updateStatus();
-}
-
-function updateStatus() {
+function renderStatus() {
   const dot = $('#statusDot');
   const txt = $('#statusText');
 
-  if (!runStateReady) {
+  if (state.connection.status === 'disconnected') {
+    dot.className = 'status-dot disconnected';
+    txt.textContent = state.connection.text;
+    return;
+  }
+
+  if (!state.runStateReady) {
     dot.className = 'status-dot disconnected';
     txt.textContent = 'Synchronizing run state...';
     return;
   }
 
-  if (pendingConfirm && running) {
+  if (state.pendingConfirm && state.running) {
     dot.className = 'status-dot running';
-    txt.textContent = `Confirm: ${pendingConfirm.task}`;
-  } else if (running) {
+    txt.textContent = `Confirm: ${state.pendingConfirm.task}`;
+  } else if (state.running) {
     dot.className = 'status-dot running';
-    txt.textContent = `Running: ${running}`;
+    txt.textContent = `Running: ${state.running}`;
   } else {
-    const success = Object.values(taskState).filter(s => s.status === 'success').length;
-    const failed = Object.values(taskState).filter(s => s.status === 'failed').length;
+    const statuses = Object.values(state.taskState);
+    const success = statuses.filter(s => s.status === 'success').length;
+    const failed = statuses.filter(s => s.status === 'failed').length;
 
     if (failed > 0) {
       dot.className = 'status-dot failed';
@@ -926,45 +1035,34 @@ function updateStatus() {
   }
 }
 
-function showConfirm() {
-  if (!pendingConfirm) return;
-  $('#confirmTask').textContent = pendingConfirm.task;
-  $('#confirmMessage').textContent = pendingConfirm.message;
-  $('#confirmOverlay').classList.add('visible');
-  confirmRestoreFocus = document.activeElement;
-  $('#confirmCancelBtn').focus();
-}
+function renderConfirm() {
+  const dialog = $('#confirmOverlay');
+  if (!dialog) return;
 
-function hideConfirm() {
-  $('#confirmOverlay').classList.remove('visible');
-  if (confirmRestoreFocus && document.contains(confirmRestoreFocus)) {
-    confirmRestoreFocus.focus();
+  if (state.pendingConfirm) {
+    $('#confirmTask').textContent = state.pendingConfirm.task;
+    $('#confirmMessage').textContent = state.pendingConfirm.message;
+    if (!dialog.open) {
+      confirmRestoreFocus = document.activeElement;
+      if (typeof dialog.showModal === 'function') dialog.showModal();
+      else dialog.setAttribute('open', '');
+      $('#confirmCancelBtn').focus();
+    }
+  } else {
+    if (dialog.open) {
+      if (typeof dialog.close === 'function') dialog.close();
+      else dialog.removeAttribute('open');
+    }
+    if (confirmRestoreFocus && document.contains(confirmRestoreFocus)) {
+      confirmRestoreFocus.focus?.();
+    }
+    confirmRestoreFocus = null;
   }
-  confirmRestoreFocus = null;
-}
-
-function respondConfirm(approved) {
-  if (!pendingConfirm) return;
-  if (ws && ws.readyState === WebSocket.OPEN) {
-    ws.send(JSON.stringify({
-      action: 'confirm',
-      confirmId: pendingConfirm.confirmId,
-      approved
-    }));
-  }
-  pendingConfirm = null;
-  hideConfirm();
-  updateStatus();
 }
 
 // ============================================================================
-// Utilities
+// Utilities & Public Hook
 // ============================================================================
-
-function escapeHtml(text) {
-  if (!text) return '';
-  return String(text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
-}
 
 function cssEscape(value) {
   return (window.CSS && CSS.escape) ? CSS.escape(String(value)) : String(value).replace(/["\\]/g, '\\$&');
@@ -972,10 +1070,18 @@ function cssEscape(value) {
 
 function fmt(ms) { return (ms / 1000).toFixed(2) + 's'; }
 
+if (typeof window !== 'undefined') {
+  window.JakeWebUI = {
+    selectRecipe,
+    runRecipe,
+    getState: () => state,
+  };
+}
+
 // ============================================================================
-// Initialize
+// Boot
 // ============================================================================
 
 loadUiState();
 setupEvents();
-connect();
+connectTransport();

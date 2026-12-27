@@ -1,8 +1,7 @@
 #!/usr/bin/env node
 
-// Deterministic state tests for src/webui/app.js. They execute the browser
-// client in a Node VM with a deliberately small DOM shim, so they need neither
-// a browser nor an npm dependency.
+// Deterministic state tests for src/webui/app.js. Executes the browser client
+// in a Node VM with a tiny DOM shim and zero npm dependencies.
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -11,21 +10,41 @@ const vm = require('node:vm');
 
 const appSource = fs.readFileSync(path.join(__dirname, '..', 'src', 'webui', 'app.js'), 'utf8');
 
-function element() {
+function textNode(text) {
+  return { __text: true, textContent: String(text) };
+}
+
+function serializeNode(node) {
+  if (!node) return '';
+  if (node.__text) return node.textContent;
+  const attrs = [];
+  if (node.className) attrs.push(`class="${node.className}"`);
+  for (const [k, v] of Object.entries(node.attributes)) attrs.push(`${k}="${v}"`);
+  for (const [k, v] of Object.entries(node.dataset)) attrs.push(`data-${k}="${v}"`);
+  const open = attrs.length ? `<${node.tagName.toLowerCase()} ${attrs.join(' ')}>` : `<${node.tagName.toLowerCase()}>`;
+  const inner = node.children.map(serializeNode).join('') || node.textContent;
+  return `${open}${inner}</${node.tagName.toLowerCase()}>`;
+}
+
+function element(tag = 'DIV') {
   let innerHTML = '';
+  let textContent = '';
   const el = {
+    tagName: tag.toUpperCase(),
     className: '',
-    textContent: '',
     style: {},
     disabled: false,
+    hidden: false,
+    open: false,
+    value: '',
     dataset: {},
     children: [],
     attributes: {},
-    tagName: 'DIV',
     classList: {
       add() {},
       remove() {},
       toggle() {},
+      contains() { return false; },
     },
     addEventListener() {},
     appendChild(child) {
@@ -43,14 +62,25 @@ function element() {
     querySelector() { return null; },
     closest() { return null; },
     setAttribute(name, value) { this.attributes[name] = String(value); },
+    removeAttribute(name) { delete this.attributes[name]; },
+    showModal() { this.open = true; },
+    close() { this.open = false; },
     focus() {},
     blur() {},
   };
   Object.defineProperties(el, {
     innerHTML: {
-      get: () => innerHTML,
+      get: () => el.children.length ? el.children.map(serializeNode).join('') : innerHTML,
       set: value => {
         innerHTML = String(value);
+        textContent = '';
+        el.children = [];
+      },
+    },
+    textContent: {
+      get: () => el.children.length ? el.children.map(c => c.textContent || '').join('') : textContent,
+      set: value => {
+        textContent = String(value);
         el.children = [];
       },
     },
@@ -65,17 +95,19 @@ function element() {
 function boot() {
   const elements = {};
   for (const id of [
-    'searchInput', 'recipeList', 'recipeCount', 'detailPanel', 'emptyState',
-    'outputSection', 'detailName', 'detailStatus', 'detailTime', 'detailDesc',
-    'detailDeps', 'detailGroup', 'paramsSection', 'paramsList', 'cmdBlock',
-    'runBtn', 'dryRunBtn', 'stopBtn', 'output', 'statusDot', 'statusText',
-    'elapsed', 'confirmTask', 'confirmMessage', 'confirmOverlay',
-    'confirmCancelBtn', 'confirmOkBtn', 'copyBtn', 'clearBtn',
+    'searchInput', 'searchKbd', 'searchClear', 'recipeList', 'recipeCount',
+    'detailPanel', 'emptyState', 'outputSection', 'detailName', 'detailStatus',
+    'detailTime', 'detailDesc', 'detailDeps', 'detailGroup', 'paramsSection',
+    'paramsList', 'cmdBlock', 'runBtn', 'dryRunBtn', 'stopBtn', 'output',
+    'outputCount', 'statusDot', 'statusText', 'elapsed', 'confirmTask',
+    'confirmMessage', 'confirmOverlay', 'confirmCancelBtn', 'confirmOkBtn',
+    'copyBtn', 'clearBtn', 'headerPath',
   ]) elements[id] = element();
   elements.searchInput.tagName = 'INPUT';
   elements.runBtn.tagName = 'BUTTON';
   elements.dryRunBtn.tagName = 'BUTTON';
   elements.stopBtn.tagName = 'BUTTON';
+  elements.confirmOverlay.tagName = 'DIALOG';
 
   const sockets = [];
   class FakeWebSocket {
@@ -97,8 +129,19 @@ function boot() {
     querySelectorAll() { return []; },
     addEventListener() {},
     contains() { return true; },
-    createElement() { return element(); },
-    createDocumentFragment() { return { __fragment: true, children: [], appendChild(child) { this.children.push(child); } }; },
+    createElement(tag) { return element(tag); },
+    createElementNS(_ns, tag) { return element(tag); },
+    createTextNode(text) { return textNode(text); },
+    createDocumentFragment() {
+      return {
+        __fragment: true,
+        children: [],
+        appendChild(child) {
+          if (child && child.__fragment) this.children.push(...child.children);
+          else this.children.push(child);
+        },
+      };
+    },
   };
 
   const context = {
@@ -121,15 +164,17 @@ function boot() {
     handle: handleServerMessage,
     run: runRecipe,
     select: selectRecipe,
+    respondConfirm,
     dependencyMarkup: () => document.querySelector('#detailDeps').innerHTML,
-    socket: () => ws,
+    confirmDialog: () => document.querySelector('#confirmOverlay'),
+    socket: () => transport.rawSocket(),
     state: () => ({
-      running,
-      activeTasks: [...activeTasks].sort(),
-      runStateReady,
-      launchPending,
+      running: state.running,
+      activeTasks: [...state.activeTasks].sort(),
+      runStateReady: state.runStateReady,
+      launchPending: state.launchPending,
       locked: launchIsLocked(),
-      tasks: Object.fromEntries(Object.entries(taskState).map(([name, task]) => [name, {
+      tasks: Object.fromEntries(Object.entries(state.taskState).map(([name, task]) => [name, {
         status: task.status,
         duration: task.duration,
         output: task.output.map(entry => entry.text),
@@ -271,7 +316,18 @@ function testDependenciesUseNativeKeyboardButtons() {
   const api = boot();
   api.handle({ type: 'init', recipes: [{ name: 'root', deps: ['dep'], params: [], cmd: [] }] });
   api.select('root');
-  assert.match(api.dependencyMarkup(), /<button type="button" class="dep-badge" data-dep="dep">dep<\/button>/);
+  assert.match(api.dependencyMarkup(), /<button class="dep-badge" type="button" data-dep="dep">dep<\/button>/);
+}
+
+function testConfirmUsesNativeDialogModal() {
+  const api = boot();
+  init(api);
+  runState(api, true, 'root', ['root']);
+  api.handle({ type: 'confirm', confirmId: 7, task: 'root', message: 'Deploy to prod?' });
+  assert.equal(api.confirmDialog().open, true);
+  api.respondConfirm(true);
+  assert.equal(api.confirmDialog().open, false);
+  assert.equal(JSON.stringify(api.socket().sent.at(-1)), JSON.stringify({ action: 'confirm', confirmId: 7, approved: true }));
 }
 
 for (const test of [
@@ -282,6 +338,7 @@ for (const test of [
   testRejectionCannotFailExistingRun,
   testOutputIsBounded,
   testDependenciesUseNativeKeyboardButtons,
+  testConfirmUsesNativeDialogModal,
 ]) test();
 
 console.log('webui state tests passed');
