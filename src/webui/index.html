@@ -71,14 +71,17 @@
             <span id="detailTime" class="detail-time"></span>
           </div>
           <div class="action-bar">
-            <button type="button" id="runBtn" class="btn btn-primary">
-              Run <span class="btn-kbd">Enter</span>
+            <button type="button" id="runBtn" class="btn btn-primary" title="Run recipe (Enter)">
+              <svg width="11" height="11" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true"><path d="M2.5 1.8v8.4L10 6 2.5 1.8z"/></svg>
+              Run
             </button>
-            <button type="button" id="dryRunBtn" class="btn btn-secondary">
-              Dry Run <span class="btn-kbd">Shift + Enter</span>
+            <button type="button" id="dryRunBtn" class="btn btn-secondary" title="Preview commands without executing (Shift+Enter)">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+              Dry Run
             </button>
-            <button type="button" id="stopBtn" class="btn btn-stop" style="display:none;">
-              Stop <span class="btn-kbd">Esc</span>
+            <button type="button" id="stopBtn" class="btn btn-stop" style="display:none;" title="Stop running task (Esc)">
+              <svg width="10" height="10" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true"><rect x="2" y="2" width="8" height="8" rx="1.5"/></svg>
+              Stop
             </button>
           </div>
         </div>

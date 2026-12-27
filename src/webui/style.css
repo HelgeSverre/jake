@@ -246,9 +246,10 @@ html, body {
 }
 
 .sidebar-count {
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
   font-variant-numeric: tabular-nums;
   font-size: 10px;
+  font-weight: 500;
   padding: 1px 6px;
   background: var(--bg-elevated);
   border-radius: var(--radius-full);
@@ -369,6 +370,7 @@ html, body {
 }
 .recipe-group-count {
   margin-left: auto;
+  font-family: var(--font-sans);
   font-size: 10px;
   font-weight: 500;
   font-variant-numeric: tabular-nums;
@@ -667,11 +669,11 @@ kbd {
 }
 
 .btn {
-  height: 32px;
-  padding: 0 13px;
+  height: 30px;
+  padding: 0 12px;
   border: 1px solid transparent;
   border-radius: var(--radius-md);
-  font: 500 12.5px/1 var(--font-sans);
+  font: 500 12px/1 var(--font-sans);
   cursor: pointer;
   display: inline-flex;
   align-items: center;
@@ -932,7 +934,7 @@ kbd {
 }
 
 .output-meta {
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
   font-variant-numeric: tabular-nums;
   font-size: 11px;
   color: var(--text-muted);

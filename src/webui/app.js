@@ -720,7 +720,7 @@ function renderDetail() {
   // Buttons
   $('#runBtn').innerHTML = s.status === 'running'
     ? '<span class="spinner"></span> Running...'
-    : 'Run <span class="btn-kbd">Enter</span>';
+    : '<svg width="11" height="11" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true"><path d="M2.5 1.8v8.4L10 6 2.5 1.8z"/></svg> Run';
   $('#runBtn').disabled = launchIsLocked();
   $('#dryRunBtn').disabled = launchIsLocked();
   $('#stopBtn').style.display = running ? 'inline-flex' : 'none';
