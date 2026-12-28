@@ -57,6 +57,17 @@ pub fn isWebSocketUpgrade(request: []const u8) bool {
 }
 
 pub fn readExact(reader: anytype, buf: []u8) !void {
+    if (@TypeOf(reader) == std.net.Stream) {
+        // Use Zig 0.15's Stream.Reader (WSARecv + OVERLAPPED on Windows,
+        // streaming readv on POSIX); deprecated Stream.read calls ReadFile on
+        // Windows sockets which fails with error.Unexpected.
+        var stream_reader = reader.reader(&.{});
+        stream_reader.interface().readSliceAll(buf) catch |err| switch (err) {
+            error.EndOfStream => return error.EndOfStream,
+            error.ReadFailed => return stream_reader.getError() orelse error.EndOfStream,
+        };
+        return;
+    }
     var offset: usize = 0;
     while (offset < buf.len) {
         const n = try reader.read(buf[offset..]);

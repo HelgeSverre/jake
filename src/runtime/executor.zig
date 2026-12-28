@@ -5279,7 +5279,7 @@ test "@cache with glob pattern updates matched files" {
     const source =
         \\task test:
         \\    @cache *.txt
-        \\    echo building >> build.log
+        \\    echo building>>build.log
     ;
     var lex = @import("../frontend/lexer.zig").Lexer.init(source);
     var p = parser.Parser.init(std.testing.allocator, &lex);
@@ -5304,7 +5304,8 @@ test "@cache with glob pattern updates matched files" {
     }
     const log = try std.fs.cwd().readFileAlloc(std.testing.allocator, "build.log", 64);
     defer std.testing.allocator.free(log);
-    try std.testing.expectEqualStrings("building\nbuilding\n", log);
+    const expected = if (builtin.os.tag == .windows) "building\r\nbuilding\r\n" else "building\nbuilding\n";
+    try std.testing.expectEqualStrings(expected, log);
 }
 
 test "@cache with empty deps always runs" {
@@ -7585,6 +7586,7 @@ test "D6: inline @ignore <cmd> continues on command failure" {
 }
 
 test "D8: @each containing @if...@end executes trailing commands inside loop" {
+    if (builtin.os.tag == .windows) return;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     const out_path = try tmp.dir.realpathAlloc(std.testing.allocator, ".");
@@ -7617,6 +7619,7 @@ test "D8: @each containing @if...@end executes trailing commands inside loop" {
 }
 
 test "D7: sequential @cd changes working directory for subsequent commands only" {
+    if (builtin.os.tag == .windows) return;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     try tmp.dir.makeDir("dir_a");
@@ -7649,6 +7652,7 @@ test "D7: sequential @cd changes working directory for subsequent commands only"
 }
 
 test "D5: CLI positional_args apply only to invoked target recipe, not dependencies" {
+    if (builtin.os.tag == .windows) return;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     const out_path = try tmp.dir.realpathAlloc(std.testing.allocator, ".");

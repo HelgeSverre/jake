@@ -1601,6 +1601,7 @@ test "WebUIServer rejects cross-origin WebSocket upgrades with 403" {
     try client.writeAll(req);
 
     var resp_buf: [256]u8 = undefined;
-    const n = try client.read(&resp_buf);
+    var client_reader = client.reader(&.{});
+    const n = try client_reader.interface().readSliceShort(&resp_buf);
     try std.testing.expect(std.mem.startsWith(u8, resp_buf[0..n], "HTTP/1.1 403 Forbidden"));
 }
