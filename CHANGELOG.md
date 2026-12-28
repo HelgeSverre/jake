@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.1] - 2026-12-28
+
+### Changed
+
+- **Refined `jake --web` UI and architecture.** Polished the Web UI sidebar density, typography, flat badges, dimmed sans-serif keycaps, icon-only Run/Dry Run/Stop action buttons, and minimal empty state; migrated `@confirm` prompts to native `<dialog>` with `::backdrop` and Escape/cancel handling; replaced `innerHTML` string assembly in `src/webui/app.js` with an XSS-safe `h()` DOM builder, unified `state` store, and pluggable transport seam shared with the website demo.
+- **Idiomatic Zig JSON & streaming output internals.** Modularized the Web UI backend into `src/webui/{websocket,protocol,server}.zig`, replaced hand-built JSON strings and custom escaping with `std.json.Stringify` + `LossyUtf8` + comptime static payloads, switched client command and GitHub release parsing to typed `std.json.parseFromSlice` structs, collapsed HTTP response helpers (consistently sending `Content-Length`), switched lexer keyword lookup to `std.StaticStringMap`, standardized `std.fmt.bytesToHex` and `std.meta.stringToEnum`/`@tagName` dispatch, deduplicated sequential/parallel summary reporting, and switched CLI formatted output to Zig 0.15's streaming `file.writerStreaming` via `compat.writeFmt` (preventing silent truncation on messages over 1 KB).
+
+### Website
+
+- Redesigned the homepage and all feature pages on `jakefile.dev`, added `/migrate` and `/cookbook` index pages, cleaned up the brand page palette, replaced the forked static Web UI demo with an Astro endpoint built directly from `src/webui/`, and switched `web.dev`/`web.build` tasks to Bun.
+
 ## [0.10.0] - 2026-12-27
 
 ### Added
