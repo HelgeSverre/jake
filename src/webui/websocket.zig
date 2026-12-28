@@ -124,12 +124,7 @@ pub const WebSocketClient = struct {
             if (payload_len > MAX_PAYLOAD_SIZE) return error.PayloadTooLarge;
             payload = try self.allocator.alloc(u8, @intCast(payload_len));
             errdefer self.allocator.free(payload);
-            var total_read: usize = 0;
-            while (total_read < payload.len) {
-                const n = self.stream.read(payload[total_read..]) catch return error.EndOfStream;
-                if (n == 0) return error.EndOfStream;
-                total_read += n;
-            }
+            readExact(self.stream, payload) catch return error.EndOfStream;
 
             if (masked) {
                 for (payload, 0..) |*byte, i| {

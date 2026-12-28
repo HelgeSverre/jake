@@ -16,18 +16,11 @@ pub const Shell = enum {
     fish,
 
     pub fn fromString(s: []const u8) ?Shell {
-        if (std.mem.eql(u8, s, "bash")) return .bash;
-        if (std.mem.eql(u8, s, "zsh")) return .zsh;
-        if (std.mem.eql(u8, s, "fish")) return .fish;
-        return null;
+        return std.meta.stringToEnum(Shell, s);
     }
 
     pub fn toString(self: Shell) []const u8 {
-        return switch (self) {
-            .bash => "bash",
-            .zsh => "zsh",
-            .fish => "fish",
-        };
+        return @tagName(self);
     }
 };
 

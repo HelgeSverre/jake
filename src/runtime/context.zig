@@ -250,11 +250,101 @@ fn stripQuotes(value: []const u8) []const u8 {
     return parser.stripQuotes(value);
 }
 
-fn printRuntimeWarning(prefix: []const u8, err: anyerror) void {
+pub fn printRuntimeWarning(prefix: []const u8, err: anyerror) void {
+    compat.writeFmt(compat.getStdErr(), "warning: {s}: {s}\n", .{ prefix, @errorName(err) });
+}
+
+/// Print a task completion status line with timing (v4 format: "   ✓ name     1.82s").
+pub fn printCompletionStatus(color: color_mod.Color, name: []const u8, success: bool, duration_ns: i128) void {
+    const clamped_ns = @max(@as(i128, 0), duration_ns);
+    const duration_ms = @divFloor(clamped_ns, 1_000_000);
+    const duration_s = @as(f64, @floatFromInt(duration_ms)) / 1000.0;
+
+    const color_code = if (success) color.successGreen() else color.errorRed();
+    const symbol = if (success) color_mod.symbols.success else color_mod.symbols.failure;
+
+    compat.writeFmt(compat.getStdErr(), "   {s}{s}{s} {s}     {s}{d:.2}s{s}\n", .{
+        color_code,
+        symbol,
+        color.reset(),
+        name,
+        color.muted(),
+        duration_s,
+        color.reset(),
+    });
+}
+
+/// Emit and print the Nx-style execution summary shared by sequential and parallel runs.
+pub fn reportExecutionSummary(
+    ctx: *const Context,
+    color: color_mod.Color,
+    tasks_run: usize,
+    tasks_failed: usize,
+    exec_start_time: i128,
+    dry_run: bool,
+    suppress_summary: bool,
+) void {
     const stderr = compat.getStdErr();
-    var buf: [256]u8 = undefined;
-    const msg = std.fmt.bufPrint(&buf, "warning: {s}: {s}\n", .{ prefix, @errorName(err) }) catch return;
-    stderr.writeAll(msg) catch {};
+    const total_time_ns = @max(@as(i128, 0), std.time.nanoTimestamp() - exec_start_time);
+    const total_time_ms: u64 = @intCast(@divFloor(total_time_ns, 1_000_000));
+    const total_time_s = @as(f64, @floatFromInt(total_time_ms)) / 1000.0;
+    const total_tasks = tasks_run + tasks_failed;
+
+    if (dry_run) {
+        if (total_tasks > 0) {
+            ctx.emitEvent(.{ .execution_summary = .{
+                .tasks_run = total_tasks,
+                .tasks_failed = 0,
+                .total_ms = total_time_ms,
+            } });
+            if (!suppress_summary) {
+                compat.writeFmt(stderr, "\n   {d} task{s} would run\n", .{
+                    total_tasks,
+                    if (total_tasks == 1) "" else "s",
+                });
+            }
+        }
+        return;
+    }
+
+    if (total_tasks == 0) return;
+
+    if (tasks_failed == 0 and suppress_summary) {
+        ctx.emitEvent(.{ .execution_summary = .{
+            .tasks_run = total_tasks,
+            .tasks_failed = tasks_failed,
+            .total_ms = total_time_ms,
+        } });
+        return;
+    }
+
+    if (tasks_failed > 0) {
+        compat.writeFmt(stderr, "\n   {s}Failed to run {d} task{s}{s}\n   {s}Total time: {d:.2}s{s}\n", .{
+            color.errorRed(),
+            tasks_failed,
+            if (tasks_failed == 1) "" else "s",
+            color.reset(),
+            color.muted(),
+            total_time_s,
+            color.reset(),
+        });
+    } else {
+        compat.writeFmt(stderr, "\n   {s}Successfully ran {d} task{s}{s}\n   {s}Total time: {d:.2}s{s}\n", .{
+            color.successGreen(),
+            tasks_run,
+            if (tasks_run == 1) "" else "s",
+            color.reset(),
+            color.muted(),
+            total_time_s,
+            color.reset(),
+        });
+    }
+
+    ctx.emitEvent(.{ .execution_summary = .{
+        .tasks_run = total_tasks,
+        .tasks_failed = tasks_failed,
+        .total_ms = total_time_ms,
+    } });
 }
 
 // ============================================================================

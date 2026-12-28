@@ -270,69 +270,52 @@ fn fetchGitHubRelease(allocator: std.mem.Allocator) !ReleaseInfo {
     return parseReleaseInfo(allocator, json_data);
 }
 
+const GithubAsset = struct {
+    name: ?[]const u8 = null,
+    browser_download_url: ?[]const u8 = null,
+};
+
+const GithubRelease = struct {
+    tag_name: ?[]const u8 = null,
+    assets: ?[]const GithubAsset = null,
+};
+
 /// Parse GitHub API JSON response
 fn parseReleaseInfo(allocator: std.mem.Allocator, json_data: []const u8) !ReleaseInfo {
-    const parsed = std.json.parseFromSlice(std.json.Value, allocator, json_data, .{}) catch {
-        return error.JsonParseError;
+    const parsed = std.json.parseFromSlice(GithubRelease, allocator, json_data, .{
+        .ignore_unknown_fields = true,
+    }) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return error.JsonParseError,
     };
     defer parsed.deinit();
 
-    // Ensure root is an object
-    if (parsed.value != .object) return error.InvalidResponse;
-    const root = parsed.value.object;
-
-    // Get tag name - must be a string, not null
-    const tag_value = root.get("tag_name") orelse return error.InvalidResponse;
-    if (tag_value != .string) return error.InvalidResponse;
-    const tag = tag_value.string;
-
-    // Get artifact name for this platform
+    const tag = parsed.value.tag_name orelse return error.InvalidResponse;
+    const assets = parsed.value.assets orelse return error.InvalidResponse;
     const artifact_name = try getArtifactName();
 
-    // Find our platform's asset in the assets array - must be an array
-    const assets_value = root.get("assets") orelse return error.InvalidResponse;
-    if (assets_value != .array) return error.InvalidResponse;
-    const assets = assets_value.array;
-
     var download_url: ?[]const u8 = null;
-    for (assets.items) |asset| {
-        // Each asset must be an object
-        if (asset != .object) continue;
-        const obj = asset.object;
-
-        // Get name - must be a string
-        const name_value = obj.get("name") orelse continue;
-        if (name_value != .string) continue;
-        const name = name_value.string;
-
+    for (assets) |asset| {
+        const name = asset.name orelse continue;
         if (std.mem.eql(u8, name, artifact_name)) {
-            // Get download URL - must be a string
-            const url_value = obj.get("browser_download_url") orelse continue;
-            if (url_value != .string) continue;
-            download_url = url_value.string;
+            download_url = asset.browser_download_url orelse continue;
             break;
         }
     }
 
-    if (download_url == null) {
-        return error.NoReleaseFound;
-    }
+    const url = download_url orelse return error.NoReleaseFound;
 
     // Parse version before allocating owned copies so failure cannot leak.
     const version = try Version.parse(tag);
 
-    // Build checksum URL
-    var checksum_url_buf: [256]u8 = undefined;
-    const checksum_url = std.fmt.bufPrint(&checksum_url_buf, "{s}/{s}/checksums.txt", .{
+    const owned_tag = try allocator.dupe(u8, tag);
+    errdefer allocator.free(owned_tag);
+    const owned_download_url = try allocator.dupe(u8, url);
+    errdefer allocator.free(owned_download_url);
+    const owned_checksum_url = try std.fmt.allocPrint(allocator, "{s}/{s}/checksums.txt", .{
         GITHUB_DOWNLOAD_BASE,
         tag,
-    }) catch return error.OutOfMemory;
-
-    const owned_tag = allocator.dupe(u8, tag) catch return error.OutOfMemory;
-    errdefer allocator.free(owned_tag);
-    const owned_download_url = allocator.dupe(u8, download_url.?) catch return error.OutOfMemory;
-    errdefer allocator.free(owned_download_url);
-    const owned_checksum_url = allocator.dupe(u8, checksum_url) catch return error.OutOfMemory;
+    });
 
     return ReleaseInfo{
         .tag = owned_tag,
@@ -400,13 +383,7 @@ fn verifyChecksum(file_path: []const u8, expected_hex: [64]u8) !bool {
     }
 
     const actual = hasher.finalResult();
-
-    // Convert hash bytes to lowercase hex string
-    var actual_hex: [64]u8 = undefined;
-    for (actual, 0..) |byte, i| {
-        _ = std.fmt.bufPrint(actual_hex[i * 2 ..][0..2], "{x:0>2}", .{byte}) catch return false;
-    }
-
+    const actual_hex = std.fmt.bytesToHex(actual, .lower);
     return std.ascii.eqlIgnoreCase(&actual_hex, &expected_hex);
 }
 

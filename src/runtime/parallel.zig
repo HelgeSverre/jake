@@ -29,13 +29,6 @@ const Context = context_mod.Context;
 const Environment = env_mod.Environment;
 const HookRunner = hooks_mod.HookRunner;
 
-fn printParallelWarning(prefix: []const u8, err: anyerror) void {
-    const stderr = compat.getStdErr();
-    var buf: [256]u8 = undefined;
-    const msg = std.fmt.bufPrint(&buf, "warning: {s}: {s}\n", .{ prefix, @errorName(err) }) catch return;
-    stderr.writeAll(msg) catch {};
-}
-
 /// Dependency graph node
 const GraphNode = struct {
     recipe: *const Recipe,
@@ -148,7 +141,7 @@ pub const ParallelExecutor = struct {
         const cache = if (initial_cache) |c| c else blk: {
             var loaded = cache_mod.Cache.init(allocator);
             loaded.load() catch |err| {
-                printParallelWarning("failed to load cache", err);
+                context_mod.printRuntimeWarning("failed to load cache", err);
             };
             break :blk loaded;
         };
@@ -938,102 +931,29 @@ pub const ParallelExecutor = struct {
         self.output_mutex.lock();
         defer self.output_mutex.unlock();
 
-        var buf: [1024]u8 = undefined;
-        const msg = std.fmt.bufPrint(&buf, fmt, args) catch return;
-        compat.getStdErr().writeAll(msg) catch {};
+        compat.writeFmt(compat.getStdErr(), fmt, args);
     }
 
     /// Print completion status with timing (v4 format: "   ✓ name     1.82s")
     fn printCompletionStatus(self: *ParallelExecutor, name: []const u8, success: bool, start_time: i128) void {
-        const clamped_ns = @max(@as(i128, 0), std.time.nanoTimestamp() - start_time);
-        const duration_ms = @divFloor(clamped_ns, 1_000_000);
-        const duration_s = @as(f64, @floatFromInt(duration_ms)) / 1000.0;
-
-        const color_code = if (success) self.color.successGreen() else self.color.errorRed();
-        const symbol = if (success) color_mod.symbols.success else color_mod.symbols.failure;
-
-        var buf: [512]u8 = undefined;
-        const msg = std.fmt.bufPrint(&buf, "   {s}{s}{s} {s}     {s}{d:.2}s{s}\n", .{
-            color_code,
-            symbol,
-            self.color.reset(),
-            name,
-            self.color.muted(),
-            duration_s,
-            self.color.reset(),
-        }) catch return;
+        const duration_ns = std.time.nanoTimestamp() - start_time;
 
         self.output_mutex.lock();
         defer self.output_mutex.unlock();
-        compat.getStdErr().writeAll(msg) catch {};
+        context_mod.printCompletionStatus(self.color, name, success, duration_ns);
     }
 
     /// Print Nx-style execution summary (v4 format)
     fn printExecutionSummary(self: *ParallelExecutor) void {
-        const stderr = compat.getStdErr();
-        const total_time_ns = @max(@as(i128, 0), std.time.nanoTimestamp() - self.exec_start_time);
-        const total_time_ms: u64 = @intCast(@divFloor(total_time_ns, 1_000_000));
-        const total_time_s = @as(f64, @floatFromInt(total_time_ms)) / 1000.0;
-        const suppressed = self.suppress_summary;
-
-        // Don't print summary in dry-run mode or if no tasks ran
-        if (self.dry_run) {
-            const total = self.tasks_run + self.tasks_failed;
-            if (total > 0) {
-                self.ctx.emitEvent(.{ .execution_summary = .{
-                    .tasks_run = total,
-                    .tasks_failed = 0,
-                    .total_ms = total_time_ms,
-                } });
-                if (!suppressed) {
-                    var buf: [128]u8 = undefined;
-                    const msg = std.fmt.bufPrint(&buf, "\n   {d} task{s} would run\n", .{ total, if (total == 1) "" else "s" }) catch return;
-                    stderr.writeAll(msg) catch {};
-                }
-            }
-            return;
-        }
-
-        const total_tasks = self.tasks_run + self.tasks_failed;
-        if (total_tasks == 0) return;
-
-        if (self.tasks_failed == 0 and suppressed) {
-            self.ctx.emitEvent(.{ .execution_summary = .{
-                .tasks_run = total_tasks,
-                .tasks_failed = self.tasks_failed,
-                .total_ms = total_time_ms,
-            } });
-            return;
-        }
-
-        var buf: [256]u8 = undefined;
-        const msg = if (self.tasks_failed > 0)
-            std.fmt.bufPrint(&buf, "\n   {s}Failed to run {d} task{s}{s}\n   {s}Total time: {d:.2}s{s}\n", .{
-                self.color.errorRed(),
-                self.tasks_failed,
-                if (self.tasks_failed == 1) "" else "s",
-                self.color.reset(),
-                self.color.muted(),
-                total_time_s,
-                self.color.reset(),
-            }) catch return
-        else
-            std.fmt.bufPrint(&buf, "\n   {s}Successfully ran {d} task{s}{s}\n   {s}Total time: {d:.2}s{s}\n", .{
-                self.color.successGreen(),
-                self.tasks_run,
-                if (self.tasks_run == 1) "" else "s",
-                self.color.reset(),
-                self.color.muted(),
-                total_time_s,
-                self.color.reset(),
-            }) catch return;
-        stderr.writeAll(msg) catch {};
-
-        self.ctx.emitEvent(.{ .execution_summary = .{
-            .tasks_run = total_tasks,
-            .tasks_failed = self.tasks_failed,
-            .total_ms = total_time_ms,
-        } });
+        context_mod.reportExecutionSummary(
+            &self.ctx,
+            self.color,
+            self.tasks_run,
+            self.tasks_failed,
+            self.exec_start_time,
+            self.dry_run,
+            self.suppress_summary,
+        );
     }
 
     /// Execute sequentially (for single-threaded or dry-run mode)

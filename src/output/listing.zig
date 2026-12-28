@@ -213,25 +213,20 @@ pub fn listRecipes(allocator: std.mem.Allocator, jakefile: *const Jakefile, colo
         }
         const group_count = unique_groups.count();
 
-        try out.appendSlice(allocator, color.jakeRose());
-        try out.appendSlice(allocator, color_mod.symbols.logo);
-        try out.appendSlice(allocator, color.reset());
-        try out.appendSlice(allocator, " ");
-        try out.appendSlice(allocator, color.bold());
-        try out.appendSlice(allocator, "jake");
-        try out.appendSlice(allocator, color.reset());
-        try out.appendSlice(allocator, " ");
-        try out.appendSlice(allocator, color.muted());
-        var header_buf: [64]u8 = undefined;
-        const header_msg = std.fmt.bufPrint(&header_buf, "{d} recipes", .{recipe_count}) catch "recipes";
-        try out.appendSlice(allocator, header_msg);
+        const w = out.writer(allocator);
+        try w.print("{s}{s}{s} {s}jake{s} {s}{d} recipes", .{
+            color.jakeRose(),
+            color_mod.symbols.logo,
+            color.reset(),
+            color.bold(),
+            color.reset(),
+            color.muted(),
+            recipe_count,
+        });
         if (group_count > 0) {
-            var group_buf: [32]u8 = undefined;
-            const group_msg = std.fmt.bufPrint(&group_buf, " • {d} groups", .{group_count}) catch "";
-            try out.appendSlice(allocator, group_msg);
+            try w.print(" • {d} groups", .{group_count});
         }
-        try out.appendSlice(allocator, color.reset());
-        try out.appendSlice(allocator, "\n");
+        try w.print("{s}\n", .{color.reset()});
     }
 
     var make_recipes: std.ArrayListUnmanaged(*const Recipe) = .{};
@@ -480,11 +475,7 @@ pub fn printRecipesJson(allocator: std.mem.Allocator, jakefile: *const Jakefile,
         const source_file = if (recipe.origin) |origin| origin.source_file else null;
         try recipes.append(allocator, .{
             .name = recipe.name,
-            .kind = switch (recipe.kind) {
-                .task => "task",
-                .file => "file",
-                .simple => "simple",
-            },
+            .kind = @tagName(recipe.kind),
             .group = recipe.group,
             .description = recipe.description,
             .doc_comment = recipe.doc_comment,

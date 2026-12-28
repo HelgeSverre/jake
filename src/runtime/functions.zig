@@ -23,36 +23,38 @@ pub fn evaluate(allocator: std.mem.Allocator, call: []const u8, variables: *cons
     // Resolve variable references in args
     const arg = resolveArg(args_str, variables);
 
-    // Dispatch to function implementation
-    if (std.mem.eql(u8, func_name, "uppercase")) {
-        return uppercase(allocator, arg);
-    } else if (std.mem.eql(u8, func_name, "lowercase")) {
-        return lowercase(allocator, arg);
-    } else if (std.mem.eql(u8, func_name, "trim")) {
-        return trim(allocator, arg);
-    } else if (std.mem.eql(u8, func_name, "dirname")) {
-        return dirname(allocator, arg);
-    } else if (std.mem.eql(u8, func_name, "basename")) {
-        return basename(allocator, arg);
-    } else if (std.mem.eql(u8, func_name, "extension")) {
-        return extension(allocator, arg);
-    } else if (std.mem.eql(u8, func_name, "without_extension")) {
-        return withoutExtension(allocator, arg);
-    } else if (std.mem.eql(u8, func_name, "without_extensions")) {
-        return withoutExtensions(allocator, arg);
-    } else if (std.mem.eql(u8, func_name, "absolute_path")) {
-        return absolutePath(allocator, arg);
-    } else if (std.mem.eql(u8, func_name, "home")) {
-        return home(allocator);
-    } else if (std.mem.eql(u8, func_name, "local_bin")) {
-        return localBin(allocator, arg);
-    } else if (std.mem.eql(u8, func_name, "shell_config")) {
-        return shellConfig(allocator);
-    } else if (std.mem.eql(u8, func_name, "launch")) {
-        return launch(allocator, arg);
-    }
+    const BuiltinFn = enum {
+        uppercase,
+        lowercase,
+        trim,
+        dirname,
+        basename,
+        extension,
+        without_extension,
+        without_extensions,
+        absolute_path,
+        home,
+        local_bin,
+        shell_config,
+        launch,
+    };
 
-    return FunctionError.UnknownFunction;
+    const func = std.meta.stringToEnum(BuiltinFn, func_name) orelse return FunctionError.UnknownFunction;
+    return switch (func) {
+        .uppercase => uppercase(allocator, arg),
+        .lowercase => lowercase(allocator, arg),
+        .trim => trim(allocator, arg),
+        .dirname => dirname(allocator, arg),
+        .basename => basename(allocator, arg),
+        .extension => extension(allocator, arg),
+        .without_extension => withoutExtension(allocator, arg),
+        .without_extensions => withoutExtensions(allocator, arg),
+        .absolute_path => absolutePath(allocator, arg),
+        .home => home(allocator),
+        .local_bin => localBin(allocator, arg),
+        .shell_config => shellConfig(allocator),
+        .launch => launch(allocator, arg),
+    };
 }
 
 fn resolveArg(arg: []const u8, variables: *const std.StringHashMap([]const u8)) []const u8 {

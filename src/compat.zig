@@ -28,6 +28,17 @@ pub fn getStdIn() std.fs.File {
     return std.fs.File.stdin();
 }
 
+/// Write a formatted message to a file using a streaming Zig 0.15 writer so
+/// redirected stdout/stderr files append at the current fd offset instead of
+/// overwriting offset 0 via positional pwrite, and flush automatically if the
+/// formatted output exceeds the stack buffer.
+pub fn writeFmt(file: std.fs.File, comptime fmt: []const u8, args: anytype) void {
+    var buf: [1024]u8 = undefined;
+    var w = file.writerStreaming(&buf);
+    w.interface.print(fmt, args) catch return;
+    w.interface.flush() catch {};
+}
+
 /// Get environment variable (cross-platform: works on Windows and POSIX).
 /// On POSIX, calls std.posix.getenv directly (zero-allocation, sees live env).
 /// On Windows, caches EnvMap once in an arena (avoiding per-var mmap).
@@ -43,4 +54,20 @@ pub fn getenv(key: []const u8) ?[]const u8 {
 
 test "environment lookup rejects invalid text keys" {
     try std.testing.expect(getenv(&.{0xff}) == null);
+}
+
+test "writeFmt streams sequentially to seekable files" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    const file = try tmp.dir.createFile("stream.txt", .{ .read = true });
+    defer file.close();
+
+    writeFmt(file, "first {d}\n", .{1});
+    writeFmt(file, "second {s}\n", .{"line"});
+
+    try file.seekTo(0);
+    const content = try file.readToEndAlloc(std.testing.allocator, 1024);
+    defer std.testing.allocator.free(content);
+    try std.testing.expectEqualStrings("first 1\nsecond line\n", content);
 }

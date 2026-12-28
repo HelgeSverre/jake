@@ -2397,67 +2397,20 @@ pub const Executor = struct {
 
     fn print(self: *Executor, comptime fmt: []const u8, args: anytype) void {
         _ = self;
-        var buf: [1024]u8 = undefined;
-        const msg = std.fmt.bufPrint(&buf, fmt, args) catch return;
-        compat.getStdErr().writeAll(msg) catch {};
+        compat.writeFmt(compat.getStdErr(), fmt, args);
     }
 
     /// Print Nx-style execution summary
-    /// Format: "   Successfully ran N tasks" or "   Failed to run N task(s)"
-    ///         "   Total time: X.XXs"
     fn printExecutionSummary(self: *Executor) void {
-        const stderr = compat.getStdErr();
-        const total_time_ns = @max(@as(i128, 0), std.time.nanoTimestamp() - self.exec_start_time);
-        const total_time_ms: u64 = @intCast(@divFloor(total_time_ns, 1_000_000));
-        const total_time_s = @as(f64, @floatFromInt(total_time_ms)) / 1000.0;
-        const suppressed = self.suppress_summary;
-
-        // Don't print summary in dry-run mode or if no tasks ran
-        if (self.ctx.dry_run) {
-            const total = self.tasks_run + self.tasks_failed;
-            if (total > 0) {
-                self.emitExecutionSummary(total, 0, total_time_ms);
-                if (!suppressed) {
-                    var buf: [128]u8 = undefined;
-                    const msg = std.fmt.bufPrint(&buf, "\n   {d} task{s} would run\n", .{ total, if (total == 1) "" else "s" }) catch return;
-                    stderr.writeAll(msg) catch {};
-                }
-            }
-            return;
-        }
-
-        const total_tasks = self.tasks_run + self.tasks_failed;
-        if (total_tasks == 0) return;
-
-        if (self.tasks_failed == 0 and suppressed) {
-            self.emitExecutionSummary(total_tasks, self.tasks_failed, total_time_ms);
-            return;
-        }
-
-        var buf: [256]u8 = undefined;
-        const msg = if (self.tasks_failed > 0)
-            std.fmt.bufPrint(&buf, "\n   {s}Failed to run {d} task{s}{s}\n   {s}Total time: {d:.2}s{s}\n", .{
-                self.color.errorRed(),
-                self.tasks_failed,
-                if (self.tasks_failed == 1) "" else "s",
-                self.color.reset(),
-                self.color.muted(),
-                total_time_s,
-                self.color.reset(),
-            }) catch return
-        else
-            std.fmt.bufPrint(&buf, "\n   {s}Successfully ran {d} task{s}{s}\n   {s}Total time: {d:.2}s{s}\n", .{
-                self.color.successGreen(),
-                self.tasks_run,
-                if (self.tasks_run == 1) "" else "s",
-                self.color.reset(),
-                self.color.muted(),
-                total_time_s,
-                self.color.reset(),
-            }) catch return;
-        stderr.writeAll(msg) catch {};
-
-        self.emitExecutionSummary(total_tasks, self.tasks_failed, total_time_ms);
+        context_mod.reportExecutionSummary(
+            self.ctx,
+            self.color,
+            self.tasks_run,
+            self.tasks_failed,
+            self.exec_start_time,
+            self.ctx.dry_run,
+            self.suppress_summary,
+        );
     }
 
     fn emitTaskStart(self: *Executor, recipe: *const Recipe) void {
@@ -2492,14 +2445,6 @@ pub const Executor = struct {
         } });
     }
 
-    fn emitExecutionSummary(self: *Executor, tasks_run: usize, tasks_failed: usize, total_ms: u64) void {
-        self.ctx.emitEvent(.{ .execution_summary = .{
-            .tasks_run = tasks_run,
-            .tasks_failed = tasks_failed,
-            .total_ms = total_ms,
-        } });
-    }
-
     /// Print a recipe's completion status line.
     /// Failure chrome is always kept; success chrome is skipped under --silent/@silent.
     fn printCompletionStatus(self: *Executor, name: []const u8, success: bool, start_time: i128, suppress_success: bool) void {
@@ -2516,24 +2461,7 @@ pub const Executor = struct {
 
     /// Print completion status with pre-computed duration (buffered single write)
     fn printCompletionStatusWithDuration(self: *Executor, name: []const u8, success: bool, duration_ns: i128) void {
-        const clamped_ns = @max(@as(i128, 0), duration_ns);
-        const duration_ms = @divFloor(clamped_ns, 1_000_000);
-        const duration_s = @as(f64, @floatFromInt(duration_ms)) / 1000.0;
-
-        const color_code = if (success) self.color.successGreen() else self.color.errorRed();
-        const symbol = if (success) color_mod.symbols.success else color_mod.symbols.failure;
-
-        var buf: [512]u8 = undefined;
-        const msg = std.fmt.bufPrint(&buf, "   {s}{s}{s} {s}     {s}{d:.2}s{s}\n", .{
-            color_code,
-            symbol,
-            self.color.reset(),
-            name,
-            self.color.muted(),
-            duration_s,
-            self.color.reset(),
-        }) catch return;
-        compat.getStdErr().writeAll(msg) catch {};
+        context_mod.printCompletionStatus(self.color, name, success, duration_ns);
     }
 
     pub fn hasGlobMeta(pattern: []const u8) bool {

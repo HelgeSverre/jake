@@ -311,17 +311,17 @@ pub const WebUIServer = struct {
         defer conn.stream.close();
 
         if (std.mem.eql(u8, path, "/") or std.mem.eql(u8, path, "/index.html")) {
-            try serveHTML(conn.stream);
+            try serveResponse(conn.stream, "200 OK", "text/html; charset=utf-8", html_content, true);
         } else if (std.mem.eql(u8, path, "/style.css")) {
-            try serveStatic(conn.stream, "text/css; charset=utf-8", css_content);
+            try serveResponse(conn.stream, "200 OK", "text/css; charset=utf-8", css_content, true);
         } else if (std.mem.eql(u8, path, "/app.js")) {
-            try serveStatic(conn.stream, "application/javascript; charset=utf-8", js_content);
+            try serveResponse(conn.stream, "200 OK", "application/javascript; charset=utf-8", js_content, true);
         } else if (std.mem.eql(u8, path, "/favicon.ico")) {
-            try serveFavicon(conn.stream);
+            try serveResponse(conn.stream, "200 OK", "image/x-icon", "", false);
         } else if (std.mem.eql(u8, path, "/api/status")) {
-            try serveJSON(conn.stream, protocol.status_ok_json);
+            try serveResponse(conn.stream, "200 OK", "application/json", protocol.status_ok_json, false);
         } else {
-            try serve404(conn.stream);
+            try serveStatus(conn.stream, "404 Not Found", "Not Found");
         }
     }
 
@@ -877,62 +877,26 @@ fn isAllowedOrigin(origin_raw: []const u8, port: u16) bool {
     return isAllowedHost(rest, port);
 }
 
-fn serveHTML(stream: std.net.Stream) !void {
-    const response = "HTTP/1.1 200 OK\r\n" ++
-        "Content-Type: text/html; charset=utf-8\r\n" ++
-        "Connection: close\r\n" ++
-        "Cache-Control: no-cache\r\n" ++
-        "\r\n";
-    try stream.writeAll(response);
-    try stream.writeAll(html_content);
-}
-
-fn serveStatic(stream: std.net.Stream, content_type: []const u8, body: []const u8) !void {
+fn serveResponse(
+    stream: std.net.Stream,
+    status: []const u8,
+    content_type: []const u8,
+    body: []const u8,
+    no_cache: bool,
+) !void {
     var buf: [256]u8 = undefined;
-    const header = std.fmt.bufPrint(&buf, "HTTP/1.1 200 OK\r\n" ++
+    const cache_header = if (no_cache) "Cache-Control: no-cache\r\n" else "";
+    const header = std.fmt.bufPrint(&buf, "HTTP/1.1 {s}\r\n" ++
         "Content-Type: {s}\r\n" ++
         "Content-Length: {d}\r\n" ++
         "Connection: close\r\n" ++
-        "Cache-Control: no-cache\r\n" ++
-        "\r\n", .{ content_type, body.len }) catch return;
+        "{s}\r\n", .{ status, content_type, body.len, cache_header }) catch return;
     try stream.writeAll(header);
-    try stream.writeAll(body);
-}
-
-fn serveFavicon(stream: std.net.Stream) !void {
-    // Return a simple 1x1 transparent PNG as favicon
-    const response = "HTTP/1.1 200 OK\r\n" ++
-        "Content-Type: image/x-icon\r\n" ++
-        "Content-Length: 0\r\n" ++
-        "Connection: close\r\n" ++
-        "\r\n";
-    try stream.writeAll(response);
-}
-
-fn serveJSON(stream: std.net.Stream, json: []const u8) !void {
-    var buf: [256]u8 = undefined;
-    const header = std.fmt.bufPrint(&buf, "HTTP/1.1 200 OK\r\n" ++
-        "Content-Type: application/json\r\n" ++
-        "Content-Length: {d}\r\n" ++
-        "Connection: close\r\n" ++
-        "\r\n", .{json.len}) catch return;
-    try stream.writeAll(header);
-    try stream.writeAll(json);
+    if (body.len > 0) try stream.writeAll(body);
 }
 
 fn serveStatus(stream: std.net.Stream, status: []const u8, body: []const u8) !void {
-    var buf: [256]u8 = undefined;
-    const header = std.fmt.bufPrint(&buf, "HTTP/1.1 {s}\r\n" ++
-        "Content-Type: text/plain\r\n" ++
-        "Content-Length: {d}\r\n" ++
-        "Connection: close\r\n" ++
-        "\r\n", .{ status, body.len }) catch return;
-    try stream.writeAll(header);
-    try stream.writeAll(body);
-}
-
-fn serve404(stream: std.net.Stream) !void {
-    try serveStatus(stream, "404 Not Found", "Not Found");
+    try serveResponse(stream, status, "text/plain", body, false);
 }
 
 fn setSocketTimeout(stream: std.net.Stream, option: u32, milliseconds: u32) !void {
@@ -973,9 +937,7 @@ fn readHttpHeaderFromStream(stream: std.net.Stream, buf: []u8) ![]const u8 {
             const total_peeked = len + peeked;
             if (std.mem.indexOf(u8, buf[search_start..total_peeked], "\r\n\r\n")) |rel_end| {
                 const header_end = search_start + rel_end + 4;
-                const to_consume = header_end - len;
                 try readExact(stream, buf[len..header_end]);
-                _ = to_consume;
                 return buf[0..header_end];
             }
 
@@ -1031,9 +993,7 @@ fn shouldSkipBrowserLaunch() bool {
 }
 
 fn hasTruthyEnvVar(name: []const u8) bool {
-    const value = std.process.getEnvVarOwned(std.heap.page_allocator, name) catch return false;
-    defer std.heap.page_allocator.free(value);
-
+    const value = compat.getenv(name) orelse return false;
     return !std.mem.eql(u8, value, "0") and !std.mem.eql(u8, value, "false");
 }
 

@@ -186,89 +186,62 @@ const RecipesJson = struct {
     }
 };
 
+const RawClientCommand = struct {
+    action: []const u8,
+    recipe: ?[]const u8 = null,
+    dryRun: ?bool = null,
+    params: ?std.json.ArrayHashMap(?[]const u8) = null,
+    confirmId: ?u64 = null,
+    approved: ?bool = null,
+};
+
+const ClientAction = enum { run, confirm, stop };
+
 pub fn parseClientCommand(allocator: std.mem.Allocator, payload: []const u8) !ClientCommand {
-    const parsed = try std.json.parseFromSlice(std.json.Value, allocator, payload, .{});
+    const parsed = std.json.parseFromSlice(RawClientCommand, allocator, payload, .{
+        .ignore_unknown_fields = true,
+    }) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return error.InvalidCommand,
+    };
     defer parsed.deinit();
 
-    if (parsed.value != .object) return error.InvalidCommand;
-    const root = parsed.value.object;
+    const cmd = parsed.value;
+    const action = std.meta.stringToEnum(ClientAction, cmd.action) orelse return error.InvalidCommand;
+    return switch (action) {
+        .stop => .{ .stop = {} },
+        .confirm => .{ .confirm = .{
+            .confirm_id = cmd.confirmId orelse return error.InvalidCommand,
+            .approved = cmd.approved orelse return error.InvalidCommand,
+        } },
+        .run => blk: {
+            const recipe = cmd.recipe orelse return error.InvalidCommand;
+            var positional_args: std.ArrayListUnmanaged([]const u8) = .empty;
+            errdefer {
+                for (positional_args.items) |arg| {
+                    allocator.free(arg);
+                }
+                positional_args.deinit(allocator);
+            }
 
-    const action_value = root.get("action") orelse return error.InvalidCommand;
-    if (action_value != .string) return error.InvalidCommand;
-
-    if (std.mem.eql(u8, action_value.string, "stop")) {
-        return .{ .stop = {} };
-    }
-    if (std.mem.eql(u8, action_value.string, "confirm")) {
-        const confirm_id_value = root.get("confirmId") orelse return error.InvalidCommand;
-        const confirm_id: u64 = blk: switch (confirm_id_value) {
-            .integer => |value| {
-                if (value < 0) return error.InvalidCommand;
-                break :blk @intCast(value);
-            },
-            else => return error.InvalidCommand,
-        };
-        const approved_value = root.get("approved") orelse return error.InvalidCommand;
-        const approved = switch (approved_value) {
-            .bool => |value| value,
-            else => return error.InvalidCommand,
-        };
-
-        return .{ .confirm = .{
-            .confirm_id = confirm_id,
-            .approved = approved,
-        } };
-    }
-    if (!std.mem.eql(u8, action_value.string, "run")) {
-        return error.InvalidCommand;
-    }
-
-    const recipe_value = root.get("recipe") orelse return error.InvalidCommand;
-    if (recipe_value != .string) return error.InvalidCommand;
-
-    const dry_run = if (root.get("dryRun")) |dry_run_value|
-        switch (dry_run_value) {
-            .bool => |value| value,
-            .null => false,
-            else => return error.InvalidCommand,
-        }
-    else
-        false;
-
-    var positional_args: std.ArrayListUnmanaged([]const u8) = .empty;
-    errdefer {
-        for (positional_args.items) |arg| {
-            allocator.free(arg);
-        }
-        positional_args.deinit(allocator);
-    }
-
-    if (root.get("params")) |params_value| {
-        switch (params_value) {
-            .object => |params_object| {
-                var iter = params_object.iterator();
+            if (cmd.params) |params| {
+                var iter = params.map.iterator();
                 while (iter.next()) |entry| {
-                    const value = switch (entry.value_ptr.*) {
-                        .string => |string| string,
-                        .null => continue,
-                        else => return error.InvalidCommand,
-                    };
+                    const value = entry.value_ptr.* orelse continue;
                     try positional_args.append(allocator, try std.fmt.allocPrint(allocator, "{s}={s}", .{
                         entry.key_ptr.*,
                         value,
                     }));
                 }
-            },
-            .null => {},
-            else => return error.InvalidCommand,
-        }
-    }
+            }
 
-    return .{
-        .run = .{
-            .task_name = try allocator.dupe(u8, recipe_value.string),
-            .positional_args = try positional_args.toOwnedSlice(allocator),
-            .dry_run = dry_run,
+            break :blk .{
+                .run = .{
+                    .task_name = try allocator.dupe(u8, recipe),
+                    .positional_args = try positional_args.toOwnedSlice(allocator),
+                    .dry_run = cmd.dryRun orelse false,
+                },
+            };
         },
     };
 }

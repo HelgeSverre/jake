@@ -14,8 +14,7 @@ const signals = jake.signals;
 
 const version = build_options.version;
 
-/// Writer wrapper compatible with Zig 0.15's File.writer() API change
-/// Provides writeAll and print methods for args.zig functions
+/// Buffered writer wrapper for std.fs.File implementing writeAll/print for args/completions/init/upgrade.
 const FileWriter = struct {
     file: std.fs.File,
 
@@ -25,10 +24,20 @@ const FileWriter = struct {
 
     pub fn print(self: FileWriter, comptime fmt: []const u8, args: anytype) !void {
         var buf: [1024]u8 = undefined;
-        const msg = std.fmt.bufPrint(&buf, fmt, args) catch return;
-        try self.file.writeAll(msg);
+        var w = self.file.writerStreaming(&buf);
+        try w.interface.print(fmt, args);
+        try w.interface.flush();
     }
 };
+
+fn printErr(comptime fmt: []const u8, args: anytype) void {
+    compat.writeFmt(compat.getStdErr(), args_mod.ansi.err_prefix ++ fmt ++ "\n", args);
+}
+
+fn failErr(comptime fmt: []const u8, args: anytype) noreturn {
+    printErr(fmt, args);
+    std.process.exit(1);
+}
 
 pub fn main() !void {
     // Take spawned children down with us on Ctrl-C / SIGTERM instead of
@@ -77,16 +86,15 @@ pub fn main() !void {
     defer args.deinit(allocator);
 
     if (args.version) {
-        const stdout = compat.getStdOut();
         const color = color_mod.init();
-        stdout.writeAll(if (color.enabled) color_mod.codes.jake_rose else "") catch {};
-        stdout.writeAll(color_mod.symbols.logo) catch {};
-        stdout.writeAll(if (color.enabled) color_mod.codes.reset else "") catch {};
-        stdout.writeAll(" jake ") catch {};
-        stdout.writeAll(if (color.enabled) color_mod.codes.muted_gray else "") catch {};
-        stdout.writeAll(version) catch {};
-        stdout.writeAll(if (color.enabled) color_mod.codes.reset else "") catch {};
-        stdout.writeAll("\n") catch {};
+        compat.writeFmt(compat.getStdOut(), "{s}{s}{s} jake {s}{s}{s}\n", .{
+            color.jakeRose(),
+            color_mod.symbols.logo,
+            color.reset(),
+            color.muted(),
+            version,
+            color.reset(),
+        });
         return;
     }
 
@@ -99,50 +107,32 @@ pub fn main() !void {
     // Handle completions (doesn't need Jakefile)
     if (args.completions_enabled or args.install_completions or args.uninstall_completions) {
         const stdout = compat.getStdOut();
-        const stderr = compat.getStdErr();
 
         const shell = blk: {
             if (args.completions) |shell_name| {
                 break :blk completions.Shell.fromString(shell_name) orelse {
-                    stderr.writeAll(args_mod.ansi.err_prefix ++ "Unknown shell: ") catch {};
-                    stderr.writeAll(shell_name) catch {};
-                    stderr.writeAll("\nSupported shells: bash, zsh, fish\n") catch {};
-                    std.process.exit(1);
+                    failErr("Unknown shell: {s}\nSupported shells: bash, zsh, fish", .{shell_name});
                 };
             }
             break :blk completions.detectShell() orelse {
-                stderr.writeAll(args_mod.ansi.err_prefix ++ "Could not detect shell from $SHELL\n") catch {};
-                stderr.writeAll("Specify shell explicitly: --completions bash|zsh|fish\n") catch {};
-                std.process.exit(1);
+                failErr("Could not detect shell from $SHELL\nSpecify shell explicitly: --completions bash|zsh|fish", .{});
             };
         };
 
         const stdout_writer = FileWriter{ .file = stdout };
 
         if (args.uninstall_completions) {
-            completions.uninstall(allocator, shell, stdout_writer) catch |err| {
-                var buf: [256]u8 = undefined;
-                const msg = std.fmt.bufPrint(&buf, args_mod.ansi.err_prefix ++ "Failed to uninstall completions: {s}\n", .{@errorName(err)}) catch "error\n";
-                stderr.writeAll(msg) catch {};
-                std.process.exit(1);
-            };
+            completions.uninstall(allocator, shell, stdout_writer) catch |err|
+                failErr("Failed to uninstall completions: {s}", .{@errorName(err)});
         } else if (args.install_completions) {
-            completions.install(allocator, shell, stdout_writer) catch |err| {
-                var buf: [256]u8 = undefined;
-                const msg = std.fmt.bufPrint(&buf, args_mod.ansi.err_prefix ++ "Failed to install completions: {s}\n", .{@errorName(err)}) catch "error\n";
-                stderr.writeAll(msg) catch {};
-                std.process.exit(1);
-            };
+            completions.install(allocator, shell, stdout_writer) catch |err|
+                failErr("Failed to install completions: {s}", .{@errorName(err)});
         } else {
             // Print completion script to stdout
             var script_buf: [16384]u8 = undefined;
             var script_stream = std.io.fixedBufferStream(&script_buf);
-            completions.generate(script_stream.writer(), shell) catch |err| {
-                var buf: [256]u8 = undefined;
-                const msg = std.fmt.bufPrint(&buf, args_mod.ansi.err_prefix ++ "Failed to generate completions: {s}\n", .{@errorName(err)}) catch "error\n";
-                stderr.writeAll(msg) catch {};
-                std.process.exit(1);
-            };
+            completions.generate(script_stream.writer(), shell) catch |err|
+                failErr("Failed to generate completions: {s}", .{@errorName(err)});
             stdout.writeAll(script_stream.getWritten()) catch {};
         }
         return;
@@ -151,14 +141,9 @@ pub fn main() !void {
     // Handle formatter (reads Jakefile directly, doesn't need executor)
     if (args.fmt or args.dump) {
         const formatter = jake.formatter;
-        const stderr = compat.getStdErr();
 
-        const result = formatter.formatFile(allocator, args.jakefile, args.check or args.dump) catch |err| {
-            var buf: [256]u8 = undefined;
-            const msg = std.fmt.bufPrint(&buf, args_mod.ansi.err_prefix ++ "Format failed: {s}\n", .{@errorName(err)}) catch "error\n";
-            stderr.writeAll(msg) catch {};
-            std.process.exit(1);
-        };
+        const result = formatter.formatFile(allocator, args.jakefile, args.check or args.dump) catch |err|
+            failErr("Format failed: {s}", .{@errorName(err)});
         defer allocator.free(result.output);
 
         const stdout = compat.getStdOut();
@@ -169,20 +154,16 @@ pub fn main() !void {
         } else if (args.check) {
             // Check mode: exit 1 if changes needed
             if (result.changed) {
-                stderr.writeAll(args.jakefile) catch {};
-                stderr.writeAll(" needs formatting\n") catch {};
+                compat.writeFmt(compat.getStdErr(), "{s} needs formatting\n", .{args.jakefile});
                 std.process.exit(1);
             } else {
-                stdout.writeAll(args.jakefile) catch {};
-                stdout.writeAll(" is correctly formatted\n") catch {};
+                compat.writeFmt(stdout, "{s} is correctly formatted\n", .{args.jakefile});
             }
         } else {
             // Format in-place
             if (result.changed) {
                 // formatFile owns the in-place write; main only reports it.
-                stdout.writeAll("Formatted ") catch {};
-                stdout.writeAll(args.jakefile) catch {};
-                stdout.writeAll("\n") catch {};
+                compat.writeFmt(stdout, "Formatted {s}\n", .{args.jakefile});
             }
         }
         return;
@@ -191,19 +172,17 @@ pub fn main() !void {
     // Handle web UI mode
     if (args.web) {
         var jakefile_data = jakefile_loader.loadJakefile(allocator, args.jakefile) catch |err| {
-            const stderr = compat.getStdErr();
             const color = color_mod.init();
             if (err == error.FileNotFound) {
-                stderr.writeAll(if (color.enabled) color_mod.codes.jake_rose else "") catch {};
-                stderr.writeAll(color_mod.symbols.logo) catch {};
-                stderr.writeAll(if (color.enabled) color_mod.codes.reset else "") catch {};
-                stderr.writeAll(" " ++ args_mod.ansi.err_prefix ++ "no Jakefile found\n") catch {};
+                compat.writeFmt(compat.getStdErr(), "{s}{s}{s} " ++ args_mod.ansi.err_prefix ++ "no Jakefile found\n", .{
+                    color.jakeRose(),
+                    color_mod.symbols.logo,
+                    color.reset(),
+                });
             } else if (jakefile_loader.isParseError(err)) {
                 // Detailed parse diagnostics were already printed by loadJakefile().
             } else {
-                var buf: [256]u8 = undefined;
-                const msg = std.fmt.bufPrint(&buf, args_mod.ansi.err_prefix ++ "Failed to load Jakefile: {s}\n", .{@errorName(err)}) catch "error\n";
-                stderr.writeAll(msg) catch {};
+                printErr("Failed to load Jakefile: {s}", .{@errorName(err)});
             }
             std.process.exit(1);
         };
@@ -229,13 +208,8 @@ pub fn main() !void {
         };
         server.setExecutionContext(&jakefile_data.jakefile, &jakefile_data.index, &jakefile_data.runtime, web_ctx);
 
-        server.start() catch |err| {
-            const stderr = compat.getStdErr();
-            var buf: [256]u8 = undefined;
-            const msg = std.fmt.bufPrint(&buf, args_mod.ansi.err_prefix ++ "Failed to start web server: {s}\n", .{@errorName(err)}) catch "error\n";
-            stderr.writeAll(msg) catch {};
-            std.process.exit(1);
-        };
+        server.start() catch |err|
+            failErr("Failed to start web server: {s}", .{@errorName(err)});
 
         // Open browser
         webui.openBrowser(server.getURL()) catch {};
@@ -252,33 +226,28 @@ pub fn main() !void {
 
     // Load Jakefile
     var jakefile_data = jakefile_loader.loadJakefile(allocator, args.jakefile) catch |err| {
-        const stderr = compat.getStdErr();
         const color = color_mod.init();
         if (err == error.FileNotFound) {
             // v4 format: {j} error: no Jakefile found (logo only for this error type)
-            stderr.writeAll(if (color.enabled) color_mod.codes.jake_rose else "") catch {};
-            stderr.writeAll(color_mod.symbols.logo) catch {};
-            stderr.writeAll(if (color.enabled) color_mod.codes.reset else "") catch {};
-            stderr.writeAll(" " ++ args_mod.ansi.err_prefix ++ "no Jakefile found\n") catch {};
-            stderr.writeAll("\n   ") catch {};
-            stderr.writeAll(if (color.enabled) color_mod.codes.muted_gray else "") catch {};
-            stderr.writeAll("Searched: Jakefile in current and parent directories") catch {};
-            stderr.writeAll(if (color.enabled) color_mod.codes.reset else "") catch {};
-            stderr.writeAll("\n   ") catch {};
-            stderr.writeAll(if (color.enabled) color_mod.codes.info_blue else "") catch {};
-            stderr.writeAll("hint:") catch {};
-            stderr.writeAll(if (color.enabled) color_mod.codes.reset else "") catch {};
-            stderr.writeAll(" run ") catch {};
-            stderr.writeAll(if (color.enabled) color_mod.codes.jake_rose else "") catch {};
-            stderr.writeAll("jake init") catch {};
-            stderr.writeAll(if (color.enabled) color_mod.codes.reset else "") catch {};
-            stderr.writeAll(" to create one\n") catch {};
+            compat.writeFmt(
+                compat.getStdErr(),
+                "{s}{s}{s} " ++ args_mod.ansi.err_prefix ++ "no Jakefile found\n\n   {s}Searched: Jakefile in current and parent directories{s}\n   {s}hint:{s} run {s}jake init{s} to create one\n",
+                .{
+                    color.jakeRose(),
+                    color_mod.symbols.logo,
+                    color.reset(),
+                    color.muted(),
+                    color.reset(),
+                    color.infoBlue(),
+                    color.reset(),
+                    color.jakeRose(),
+                    color.reset(),
+                },
+            );
         } else if (jakefile_loader.isParseError(err)) {
             // Detailed parse diagnostics were already printed by loadJakefile().
         } else {
-            var buf: [256]u8 = undefined;
-            const msg = std.fmt.bufPrint(&buf, args_mod.ansi.err_prefix ++ "Failed to load Jakefile: {s}\n", .{@errorName(err)}) catch "error\n";
-            stderr.writeAll(msg) catch {};
+            printErr("Failed to load Jakefile: {s}", .{@errorName(err)});
         }
         std.process.exit(1);
     };
@@ -297,13 +266,8 @@ pub fn main() !void {
         .color = color_mod.init(),
     };
 
-    var executor = jake.Executor.initWithIndexAndContext(allocator, &jakefile_data.jakefile, &jakefile_data.index, &ctx, &jakefile_data.runtime) catch |err| {
-        const stderr = compat.getStdErr();
-        var buf: [256]u8 = undefined;
-        const msg = std.fmt.bufPrint(&buf, args_mod.ansi.err_prefix ++ "Failed to initialize executor: {s}\n", .{@errorName(err)}) catch "error\n";
-        stderr.writeAll(msg) catch {};
-        std.process.exit(1);
-    };
+    var executor = jake.Executor.initWithIndexAndContext(allocator, &jakefile_data.jakefile, &jakefile_data.index, &ctx, &jakefile_data.runtime) catch |err|
+        failErr("Failed to initialize executor: {s}", .{@errorName(err)});
     defer executor.deinit();
 
     const list_options = jake.ListOptions{
@@ -326,19 +290,10 @@ pub fn main() !void {
     // value if given, otherwise the recipe positional (so `jake pkg.dev --show`
     // and `jake --show pkg.dev` both work).
     if (args.show_enabled) {
-        const recipe_name = args.show orelse args.recipe orelse {
-            const stderr = compat.getStdErr();
-            stderr.writeAll(args_mod.ansi.err_prefix ++ "--show requires a recipe name\n") catch {};
-            stderr.writeAll("Usage: jake --show RECIPE  (or: jake RECIPE --show)\n") catch {};
-            std.process.exit(1);
-        };
+        const recipe_name = args.show orelse args.recipe orelse
+            failErr("--show requires a recipe name\nUsage: jake --show RECIPE  (or: jake RECIPE --show)", .{});
         if (!executor.showRecipe(recipe_name)) {
-            const stderr = compat.getStdErr();
-            stderr.writeAll(args_mod.ansi.err_prefix) catch {};
-            stderr.writeAll("recipe '") catch {};
-            stderr.writeAll(recipe_name) catch {};
-            stderr.writeAll("' not found\n") catch {};
-            std.process.exit(1);
+            failErr("recipe '{s}' not found", .{recipe_name});
         }
         return;
     }
@@ -360,92 +315,50 @@ pub fn main() !void {
         jakefile_data.runtime.save_cache_on_deinit = false;
         if (args.groups) {
             if (args.json) {
-                executor.printGroupsJson(list_options) catch |err| {
-                    const stderr = compat.getStdErr();
-                    var buf: [256]u8 = undefined;
-                    const msg = std.fmt.bufPrint(&buf, args_mod.ansi.err_prefix ++ "Failed to render groups as JSON: {s}\n", .{@errorName(err)}) catch "error\n";
-                    stderr.writeAll(msg) catch {};
-                    std.process.exit(1);
-                };
+                executor.printGroupsJson(list_options) catch |err|
+                    failErr("Failed to render groups as JSON: {s}", .{@errorName(err)});
             } else {
-                executor.printGroups(list_options) catch |err| {
-                    const stderr = compat.getStdErr();
-                    var buf: [256]u8 = undefined;
-                    const msg = std.fmt.bufPrint(&buf, args_mod.ansi.err_prefix ++ "Failed to list groups: {s}\n", .{@errorName(err)}) catch "error\n";
-                    stderr.writeAll(msg) catch {};
-                    std.process.exit(1);
-                };
+                executor.printGroups(list_options) catch |err|
+                    failErr("Failed to list groups: {s}", .{@errorName(err)});
             }
             return;
         }
 
         if (args.short) {
             if (args.json) {
-                executor.printRecipeNamesJson(list_options) catch |err| {
-                    const stderr = compat.getStdErr();
-                    var buf: [256]u8 = undefined;
-                    const msg = std.fmt.bufPrint(&buf, args_mod.ansi.err_prefix ++ "Failed to render recipe names as JSON: {s}\n", .{@errorName(err)}) catch "error\n";
-                    stderr.writeAll(msg) catch {};
-                    std.process.exit(1);
-                };
+                executor.printRecipeNamesJson(list_options) catch |err|
+                    failErr("Failed to render recipe names as JSON: {s}", .{@errorName(err)});
             } else {
-                executor.printShort(list_options) catch |err| {
-                    const stderr = compat.getStdErr();
-                    var buf: [256]u8 = undefined;
-                    const msg = std.fmt.bufPrint(&buf, args_mod.ansi.err_prefix ++ "Failed to list recipe names: {s}\n", .{@errorName(err)}) catch "error\n";
-                    stderr.writeAll(msg) catch {};
-                    std.process.exit(1);
-                };
+                executor.printShort(list_options) catch |err|
+                    failErr("Failed to list recipe names: {s}", .{@errorName(err)});
             }
             return;
         }
 
         if (args.summary) {
             if (args.json) {
-                executor.printRecipeNamesJson(list_options) catch |err| {
-                    const stderr = compat.getStdErr();
-                    var buf: [256]u8 = undefined;
-                    const msg = std.fmt.bufPrint(&buf, args_mod.ansi.err_prefix ++ "Failed to render summary as JSON: {s}\n", .{@errorName(err)}) catch "error\n";
-                    stderr.writeAll(msg) catch {};
-                    std.process.exit(1);
-                };
+                executor.printRecipeNamesJson(list_options) catch |err|
+                    failErr("Failed to render summary as JSON: {s}", .{@errorName(err)});
             } else {
-                executor.printSummary(list_options) catch |err| {
-                    const stderr = compat.getStdErr();
-                    var buf: [256]u8 = undefined;
-                    const msg = std.fmt.bufPrint(&buf, args_mod.ansi.err_prefix ++ "Failed to print summary: {s}\n", .{@errorName(err)}) catch "error\n";
-                    stderr.writeAll(msg) catch {};
-                    std.process.exit(1);
-                };
+                executor.printSummary(list_options) catch |err|
+                    failErr("Failed to print summary: {s}", .{@errorName(err)});
             }
             return;
         }
 
         if (args.json) {
-            executor.printRecipesJson(list_options) catch |err| {
-                const stderr = compat.getStdErr();
-                var buf: [256]u8 = undefined;
-                const msg = std.fmt.bufPrint(&buf, args_mod.ansi.err_prefix ++ "Failed to render recipe list as JSON: {s}\n", .{@errorName(err)}) catch "error\n";
-                stderr.writeAll(msg) catch {};
-                std.process.exit(1);
-            };
+            executor.printRecipesJson(list_options) catch |err|
+                failErr("Failed to render recipe list as JSON: {s}", .{@errorName(err)});
             return;
         }
 
-        executor.listRecipes(list_options) catch |err| {
-            const stderr = compat.getStdErr();
-            var buf: [256]u8 = undefined;
-            const msg = std.fmt.bufPrint(&buf, args_mod.ansi.err_prefix ++ "Failed to list recipes: {s}\n", .{@errorName(err)}) catch "error\n";
-            stderr.writeAll(msg) catch {};
-            std.process.exit(1);
-        };
+        executor.listRecipes(list_options) catch |err|
+            failErr("Failed to list recipes: {s}", .{@errorName(err)});
         return;
     }
 
     if (args.json) {
-        const stderr = compat.getStdErr();
-        stderr.writeAll(args_mod.ansi.err_prefix ++ "Option --json currently supports listing output only\n") catch {};
-        std.process.exit(1);
+        failErr("Option --json currently supports listing output only", .{});
     }
 
     // Get recipe to run
@@ -453,19 +366,13 @@ pub fn main() !void {
         if (jakefile_data.index.getDefaultRecipe()) |r| {
             break :blk r.name;
         }
-        compat.getStdErr().writeAll(args_mod.ansi.err_prefix ++ "No default recipe and no recipe specified\n") catch {};
-        std.process.exit(1);
+        failErr("No default recipe and no recipe specified", .{});
     };
 
     // Watch mode
     if (args.watch_enabled) {
-        var watcher = jake.Watcher.initWithLoadedJakefile(allocator, args.jakefile, jakefile_data, &ctx) catch |err| {
-            const stderr = compat.getStdErr();
-            var buf: [256]u8 = undefined;
-            const msg = std.fmt.bufPrint(&buf, args_mod.ansi.err_prefix ++ "Watch failed: {s}\n", .{@errorName(err)}) catch "error\n";
-            stderr.writeAll(msg) catch {};
-            std.process.exit(1);
-        };
+        var watcher = jake.Watcher.initWithLoadedJakefile(allocator, args.jakefile, jakefile_data, &ctx) catch |err|
+            failErr("Watch failed: {s}", .{@errorName(err)});
         defer watcher.deinit();
         should_deinit_jakefile = false;
 
@@ -476,13 +383,8 @@ pub fn main() !void {
             watcher.configureAutomaticPatterns(target) catch {};
         }
 
-        watcher.watch(target) catch |err| {
-            const stderr = compat.getStdErr();
-            var buf: [256]u8 = undefined;
-            const msg = std.fmt.bufPrint(&buf, args_mod.ansi.err_prefix ++ "Watch failed: {s}\n", .{@errorName(err)}) catch "error\n";
-            stderr.writeAll(msg) catch {};
-            std.process.exit(1);
-        };
+        watcher.watch(target) catch |err|
+            failErr("Watch failed: {s}", .{@errorName(err)});
         return;
     }
 
@@ -499,17 +401,11 @@ pub fn main() !void {
 
     // Execute
     executor.execute(target) catch |err| {
-        const stderr = compat.getStdErr();
-        var buf: [512]u8 = undefined;
-
         switch (err) {
             error.RecipeNotFound => {
                 // v4 format: error: recipe 'X' not found
                 const color = color_mod.init();
-                stderr.writeAll(args_mod.ansi.err_prefix) catch {};
-                stderr.writeAll("recipe '") catch {};
-                stderr.writeAll(target) catch {};
-                stderr.writeAll("' not found\n") catch {};
+                printErr("recipe '{s}' not found", .{target});
 
                 // Try to find similar recipe names for "did you mean:" suggestion
                 const suggestions = jake.suggest.findSimilarRecipes(
@@ -522,29 +418,18 @@ pub fn main() !void {
 
                 if (suggestions.len > 0) {
                     // v4 format: "   did you mean: build" with recipe in Rose
-                    stderr.writeAll("\n   ") catch {};
-                    stderr.writeAll(if (color.enabled) color_mod.codes.muted_gray else "") catch {};
-                    stderr.writeAll("did you mean:") catch {};
-                    stderr.writeAll(if (color.enabled) color_mod.codes.reset else "") catch {};
-                    stderr.writeAll(" ") catch {};
-                    stderr.writeAll(if (color.enabled) color_mod.codes.jake_rose else "") catch {};
-                    stderr.writeAll(suggestions[0]) catch {};
-                    stderr.writeAll(if (color.enabled) color_mod.codes.reset else "") catch {};
-                    stderr.writeAll("\n") catch {};
+                    compat.writeFmt(compat.getStdErr(), "\n   {s}did you mean:{s} {s}{s}{s}\n", .{
+                        color.muted(),
+                        color.reset(),
+                        color.jakeRose(),
+                        suggestions[0],
+                        color.reset(),
+                    });
                 }
             },
-            error.CyclicDependency => {
-                const msg = std.fmt.bufPrint(&buf, args_mod.ansi.err_prefix ++ "Cyclic dependency detected in '{s}'\n", .{target}) catch "error\n";
-                stderr.writeAll(msg) catch {};
-            },
-            error.CommandFailed => {
-                const msg = std.fmt.bufPrint(&buf, args_mod.ansi.err_prefix ++ "Recipe '{s}' failed\n", .{target}) catch "error\n";
-                stderr.writeAll(msg) catch {};
-            },
-            else => {
-                const msg = std.fmt.bufPrint(&buf, args_mod.ansi.err_prefix ++ "{s}\n", .{@errorName(err)}) catch "error\n";
-                stderr.writeAll(msg) catch {};
-            },
+            error.CyclicDependency => printErr("Cyclic dependency detected in '{s}'", .{target}),
+            error.CommandFailed => printErr("Recipe '{s}' failed", .{target}),
+            else => printErr("{s}", .{@errorName(err)}),
         }
         std.process.exit(1);
     };
@@ -566,51 +451,27 @@ fn handleUpgrade(allocator: std.mem.Allocator, args: []const []const u8) !void {
             printUpgradeHelp();
             return;
         } else if (arg.len > 0 and arg[0] == '-') {
-            const stderr = compat.getStdErr();
-            stderr.writeAll(args_mod.ansi.err_prefix ++ "Unknown option: ") catch {};
-            stderr.writeAll(arg) catch {};
-            stderr.writeAll("\n") catch {};
+            printErr("Unknown option: {s}", .{arg});
             printUpgradeHelp();
             std.process.exit(1);
         }
     }
 
     const stdout_writer = FileWriter{ .file = compat.getStdOut() };
-    const stderr = compat.getStdErr();
 
     upgrade.run(allocator, version, options, stdout_writer) catch |err| {
         switch (err) {
             error.AlreadyLatest => {
-                var buf: [64]u8 = undefined;
-                const msg = std.fmt.bufPrint(&buf, "jake {s} is already the latest version.\n", .{version}) catch "Already up to date.\n";
-                stdout_writer.writeAll(msg) catch {};
+                compat.writeFmt(compat.getStdOut(), "jake {s} is already the latest version.\n", .{version});
                 return;
             },
-            error.NetworkError => {
-                stderr.writeAll(args_mod.ansi.err_prefix ++ "Network error - check your connection\n") catch {};
-            },
-            error.HttpError => {
-                stderr.writeAll(args_mod.ansi.err_prefix ++ "Failed to reach GitHub\n") catch {};
-            },
-            error.ChecksumMismatch => {
-                stderr.writeAll(args_mod.ansi.err_prefix ++ "Checksum verification failed\n") catch {};
-                stderr.writeAll("Use --no-verify to skip (not recommended)\n") catch {};
-            },
-            error.ChecksumUnavailable => {
-                stderr.writeAll(args_mod.ansi.err_prefix ++ "Checksum unavailable — refusing to install unverified binary\n") catch {};
-                stderr.writeAll("Use --no-verify to skip (not recommended)\n") catch {};
-            },
-            error.PermissionDenied => {
-                stderr.writeAll(args_mod.ansi.err_prefix ++ "Permission denied - try running with elevated privileges\n") catch {};
-            },
-            error.NoReleaseFound => {
-                stderr.writeAll(args_mod.ansi.err_prefix ++ "No release found for your platform\n") catch {};
-            },
-            else => {
-                var buf: [256]u8 = undefined;
-                const msg = std.fmt.bufPrint(&buf, args_mod.ansi.err_prefix ++ "Upgrade failed: {s}\n", .{@errorName(err)}) catch "error\n";
-                stderr.writeAll(msg) catch {};
-            },
+            error.NetworkError => printErr("Network error - check your connection", .{}),
+            error.HttpError => printErr("Failed to reach GitHub", .{}),
+            error.ChecksumMismatch => printErr("Checksum verification failed\nUse --no-verify to skip (not recommended)", .{}),
+            error.ChecksumUnavailable => printErr("Checksum unavailable — refusing to install unverified binary\nUse --no-verify to skip (not recommended)", .{}),
+            error.PermissionDenied => printErr("Permission denied - try running with elevated privileges", .{}),
+            error.NoReleaseFound => printErr("No release found for your platform", .{}),
+            else => printErr("Upgrade failed: {s}", .{@errorName(err)}),
         }
         std.process.exit(1);
     };
@@ -639,32 +500,15 @@ fn printUpgradeHelp() void {
 
 /// Handle the `jake init` subcommand
 fn handleInit(allocator: std.mem.Allocator, args: []const []const u8) !void {
-    const stderr = compat.getStdErr();
     const options = switch (init.parseArgs(args)) {
         .ok => |opts| opts,
         .err => |parse_err| {
             switch (parse_err) {
-                .unknown_template => |value| {
-                    stderr.writeAll(args_mod.ansi.err_prefix ++ "Unknown template: ") catch {};
-                    stderr.writeAll(value) catch {};
-                    stderr.writeAll("\nAvailable templates: starter, blank, node, go, rust, python, zig\n") catch {};
-                },
-                .missing_template_value => {
-                    stderr.writeAll(args_mod.ansi.err_prefix ++ "Missing value for --template\n") catch {};
-                },
-                .missing_path_value => {
-                    stderr.writeAll(args_mod.ansi.err_prefix ++ "Missing value for --path\n") catch {};
-                },
-                .unknown_option => |opt| {
-                    stderr.writeAll(args_mod.ansi.err_prefix ++ "Unknown option: ") catch {};
-                    stderr.writeAll(opt) catch {};
-                    stderr.writeAll("\n") catch {};
-                },
-                .unexpected_argument => |arg| {
-                    stderr.writeAll(args_mod.ansi.err_prefix ++ "Unexpected argument: ") catch {};
-                    stderr.writeAll(arg) catch {};
-                    stderr.writeAll("\n") catch {};
-                },
+                .unknown_template => |value| printErr("Unknown template: {s}\nAvailable templates: starter, blank, node, go, rust, python, zig", .{value}),
+                .missing_template_value => printErr("Missing value for --template", .{}),
+                .missing_path_value => printErr("Missing value for --path", .{}),
+                .unknown_option => |opt| printErr("Unknown option: {s}", .{opt}),
+                .unexpected_argument => |arg| printErr("Unexpected argument: {s}", .{arg}),
             }
             printInitHelp();
             std.process.exit(1);
@@ -680,15 +524,8 @@ fn handleInit(allocator: std.mem.Allocator, args: []const []const u8) !void {
 
     init.run(allocator, options, stdout_writer) catch |err| {
         switch (err) {
-            error.FileExists => {
-                stderr.writeAll(args_mod.ansi.err_prefix ++ "Jakefile already exists\n") catch {};
-                stderr.writeAll("Use --force to overwrite.\n") catch {};
-            },
-            else => {
-                var buf: [256]u8 = undefined;
-                const msg = std.fmt.bufPrint(&buf, args_mod.ansi.err_prefix ++ "Init failed: {s}\n", .{@errorName(err)}) catch "error\n";
-                stderr.writeAll(msg) catch {};
-            },
+            error.FileExists => printErr("Jakefile already exists\nUse --force to overwrite.", .{}),
+            else => printErr("Init failed: {s}", .{@errorName(err)}),
         }
         std.process.exit(1);
     };

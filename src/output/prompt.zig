@@ -28,37 +28,29 @@ pub const Prompt = struct {
 
         // In dry-run mode, show message but don't prompt
         if (self.dry_run) {
-            var buf: [512]u8 = undefined;
-            const msg = std.fmt.bufPrint(&buf, "  [dry-run] Would prompt: {s} [y/N] \n", .{message}) catch return .yes;
-            stdout.writeAll(msg) catch {};
+            compat.writeFmt(stdout, "  [dry-run] Would prompt: {s} [y/N] \n", .{message});
             return .yes; // Continue execution in dry-run
         }
 
         // Auto-yes mode: skip prompt and return yes
         if (self.auto_yes) {
-            stdout.writeAll("   ") catch {};
-            stdout.writeAll(if (color.enabled) color_mod.codes.muted_gray else "") catch {};
-            stdout.writeAll("auto-confirmed: ") catch {};
-            stdout.writeAll(message) catch {};
-            stdout.writeAll(if (color.enabled) color_mod.codes.reset else "") catch {};
-            stdout.writeAll("\n") catch {};
+            compat.writeFmt(stdout, "   {s}auto-confirmed: {s}{s}\n", .{
+                color.muted(),
+                message,
+                color.reset(),
+            });
             return .yes;
         }
 
         // Actually prompt the user
-        {
-            stdout.writeAll("\n   ") catch {};
-            stdout.writeAll(if (color.enabled) color_mod.codes.warning_yellow else "") catch {};
-            stdout.writeAll(color_mod.symbols.prompt_symbol) catch {};
-            stdout.writeAll(if (color.enabled) color_mod.codes.reset else "") catch {};
-            stdout.writeAll(" ") catch {};
-            stdout.writeAll(message) catch {};
-            stdout.writeAll(" ") catch {};
-            stdout.writeAll(if (color.enabled) color_mod.codes.muted_gray else "") catch {};
-            stdout.writeAll("[y/N]") catch {};
-            stdout.writeAll(if (color.enabled) color_mod.codes.reset else "") catch {};
-            stdout.writeAll(" ") catch {};
-        }
+        compat.writeFmt(stdout, "\n   {s}{s}{s} {s} {s}[y/N]{s} ", .{
+            color.warningYellow(),
+            color_mod.symbols.prompt_symbol,
+            color.reset(),
+            message,
+            color.muted(),
+            color.reset(),
+        });
 
         var line_buf: [256]u8 = undefined;
         var total_read: usize = 0;
@@ -79,29 +71,9 @@ pub const Prompt = struct {
     /// Parse user response string into ConfirmResult
     pub fn parseResponse(response: []const u8) ConfirmResult {
         const trimmed = std.mem.trim(u8, response, " \t\r\n");
-
-        // Empty response = no
-        if (trimmed.len == 0) {
-            return .no;
-        }
-
-        // Check for yes responses (case-insensitive)
-        const lower = blk: {
-            var buf: [32]u8 = undefined;
-            const len = @min(trimmed.len, buf.len);
-            for (trimmed[0..len], 0..) |c, i| {
-                buf[i] = std.ascii.toLower(c);
-            }
-            break :blk buf[0..len];
-        };
-
-        if (std.mem.eql(u8, lower, "y") or
-            std.mem.eql(u8, lower, "yes"))
-        {
+        if (std.ascii.eqlIgnoreCase(trimmed, "y") or std.ascii.eqlIgnoreCase(trimmed, "yes")) {
             return .yes;
         }
-
-        // Everything else is no
         return .no;
     }
 };

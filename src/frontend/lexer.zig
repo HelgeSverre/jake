@@ -353,79 +353,45 @@ pub const Lexer = struct {
             };
         }
 
-        // Check for keywords
-        const tag: Token.Tag = if (std.mem.eql(u8, text, "task"))
-            .kw_task
-        else if (std.mem.eql(u8, text, "file"))
-            .kw_file
-        else if (std.mem.eql(u8, text, "default"))
-            .kw_default
-        else if (std.mem.eql(u8, text, "if"))
-            .kw_if
-        else if (std.mem.eql(u8, text, "elif"))
-            .kw_elif
-        else if (std.mem.eql(u8, text, "else"))
-            .kw_else
-        else if (std.mem.eql(u8, text, "end"))
-            .kw_end
-        else if (std.mem.eql(u8, text, "import"))
-            .kw_import
-        else if (std.mem.eql(u8, text, "as"))
-            .kw_as
-        else if (std.mem.eql(u8, text, "dotenv"))
-            .kw_dotenv
-        else if (std.mem.eql(u8, text, "rooted"))
-            .kw_rooted
-        else if (std.mem.eql(u8, text, "require"))
-            .kw_require
-        else if (std.mem.eql(u8, text, "watch"))
-            .kw_watch
-        else if (std.mem.eql(u8, text, "cache"))
-            .kw_cache
-        else if (std.mem.eql(u8, text, "needs"))
-            .kw_needs
-        else if (std.mem.eql(u8, text, "confirm"))
-            .kw_confirm
-        else if (std.mem.eql(u8, text, "each"))
-            .kw_each
-        else if (std.mem.eql(u8, text, "pre"))
-            .kw_pre
-        else if (std.mem.eql(u8, text, "post"))
-            .kw_post
-        else if (std.mem.eql(u8, text, "export"))
-            .kw_export
-        else if (std.mem.eql(u8, text, "cd"))
-            .kw_cd
-        else if (std.mem.eql(u8, text, "shell"))
-            .kw_shell
-        else if (std.mem.eql(u8, text, "ignore"))
-            .kw_ignore
-        else if (std.mem.eql(u8, text, "group"))
-            .kw_group
-        else if (std.mem.eql(u8, text, "desc"))
-            .kw_desc
-        else if (std.mem.eql(u8, text, "platform"))
-            .kw_platform
-        else if (std.mem.eql(u8, text, "alias"))
-            .kw_alias
-        else if (std.mem.eql(u8, text, "quiet"))
-            .kw_quiet
-        else if (std.mem.eql(u8, text, "silent"))
-            .kw_silent
-        else if (std.mem.eql(u8, text, "hidden"))
-            .kw_hidden
-        else if (std.mem.eql(u8, text, "timeout"))
-            .kw_timeout
-        else if (std.mem.eql(u8, text, "launch"))
-            .kw_launch
-        else if (std.mem.eql(u8, text, "before"))
-            .kw_before
-        else if (std.mem.eql(u8, text, "after"))
-            .kw_after
-        else if (std.mem.eql(u8, text, "on_error"))
-            .kw_on_error
-        else
-            .ident;
+        const keywords = std.StaticStringMap(Token.Tag).initComptime(.{
+            .{ "task", .kw_task },
+            .{ "file", .kw_file },
+            .{ "default", .kw_default },
+            .{ "if", .kw_if },
+            .{ "elif", .kw_elif },
+            .{ "else", .kw_else },
+            .{ "end", .kw_end },
+            .{ "import", .kw_import },
+            .{ "as", .kw_as },
+            .{ "dotenv", .kw_dotenv },
+            .{ "rooted", .kw_rooted },
+            .{ "require", .kw_require },
+            .{ "watch", .kw_watch },
+            .{ "cache", .kw_cache },
+            .{ "needs", .kw_needs },
+            .{ "confirm", .kw_confirm },
+            .{ "each", .kw_each },
+            .{ "pre", .kw_pre },
+            .{ "post", .kw_post },
+            .{ "export", .kw_export },
+            .{ "cd", .kw_cd },
+            .{ "shell", .kw_shell },
+            .{ "ignore", .kw_ignore },
+            .{ "group", .kw_group },
+            .{ "desc", .kw_desc },
+            .{ "platform", .kw_platform },
+            .{ "alias", .kw_alias },
+            .{ "quiet", .kw_quiet },
+            .{ "silent", .kw_silent },
+            .{ "hidden", .kw_hidden },
+            .{ "timeout", .kw_timeout },
+            .{ "launch", .kw_launch },
+            .{ "before", .kw_before },
+            .{ "after", .kw_after },
+            .{ "on_error", .kw_on_error },
+        });
+
+        const tag: Token.Tag = keywords.get(text) orelse .ident;
 
         return .{
             .tag = tag,

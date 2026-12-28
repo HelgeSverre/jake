@@ -376,12 +376,7 @@ fn renderImport(writer: anytype, import_dir: *const ImportDirective) !void {
 }
 
 fn renderDirective(writer: anytype, directive: *const Directive) !void {
-    const keyword = switch (directive.kind) {
-        .dotenv => "dotenv",
-        .require => "require",
-        .@"export" => "export",
-    };
-    try writer.print("@{s}", .{keyword});
+    try writer.print("@{s}", .{@tagName(directive.kind)});
     for (directive.args) |arg| {
         try writer.print(" {s}", .{arg});
     }

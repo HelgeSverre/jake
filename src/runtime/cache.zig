@@ -415,23 +415,14 @@ pub const Cache = struct {
         defer out.deinit(self.allocator);
         try out.ensureTotalCapacity(self.allocator, self.hashes.count() * 96);
 
-        const hex_chars = "0123456789abcdef";
+        const writer = out.writer(self.allocator);
         var iter = self.hashes.iterator();
         while (iter.next()) |entry| {
-            try out.appendSlice(self.allocator, entry.key_ptr.*);
-            try out.append(self.allocator, '\x00');
-
-            var hex_buf: [64]u8 = undefined;
-            for (entry.value_ptr.content_hash, 0..) |byte, i| {
-                hex_buf[i * 2] = hex_chars[byte >> 4];
-                hex_buf[i * 2 + 1] = hex_chars[byte & 0x0f];
-            }
-            try out.appendSlice(self.allocator, &hex_buf);
-            try out.append(self.allocator, '\x00');
-
-            var mtime_buf: [48]u8 = undefined;
-            const mtime = std.fmt.bufPrint(&mtime_buf, "{d}\n", .{entry.value_ptr.mtime}) catch continue;
-            try out.appendSlice(self.allocator, mtime);
+            try writer.print("{s}\x00{s}\x00{d}\n", .{
+                entry.key_ptr.*,
+                std.fmt.bytesToHex(entry.value_ptr.content_hash, .lower),
+                entry.value_ptr.mtime,
+            });
         }
 
         // Write to a temporary file and atomically rename into place so a crash

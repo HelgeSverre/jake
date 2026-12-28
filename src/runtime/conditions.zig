@@ -161,6 +161,22 @@ const ExprParser = struct {
     }
 };
 
+const ConditionPredicate = enum {
+    is_watching,
+    is_dry_run,
+    is_verbose,
+    is_macos,
+    is_linux,
+    is_windows,
+    is_unix,
+    env,
+    exists,
+    eq,
+    neq,
+    is_platform,
+    command,
+};
+
 fn evaluateCall(
     func_name: []const u8,
     args_str: []const u8,
@@ -169,53 +185,39 @@ fn evaluateCall(
 ) ConditionError!bool {
     const trimmed_args = std.mem.trim(u8, args_str, " \t");
     const has_args = trimmed_args.len > 0;
+    const predicate = std.meta.stringToEnum(ConditionPredicate, func_name) orelse return ConditionError.UnknownFunction;
 
-    // 0-argument predicates reject unexpected arguments.
-    if (std.mem.eql(u8, func_name, "is_watching")) {
-        if (has_args) return ConditionError.InvalidSyntax;
-        return context.watch_mode;
-    } else if (std.mem.eql(u8, func_name, "is_dry_run")) {
-        if (has_args) return ConditionError.InvalidSyntax;
-        return context.dry_run;
-    } else if (std.mem.eql(u8, func_name, "is_verbose")) {
-        if (has_args) return ConditionError.InvalidSyntax;
-        return context.verbose;
-    } else if (std.mem.eql(u8, func_name, "is_macos")) {
-        if (has_args) return ConditionError.InvalidSyntax;
-        return builtin.os.tag == .macos;
-    } else if (std.mem.eql(u8, func_name, "is_linux")) {
-        if (has_args) return ConditionError.InvalidSyntax;
-        return builtin.os.tag == .linux;
-    } else if (std.mem.eql(u8, func_name, "is_windows")) {
-        if (has_args) return ConditionError.InvalidSyntax;
-        return builtin.os.tag == .windows;
-    } else if (std.mem.eql(u8, func_name, "is_unix")) {
-        if (has_args) return ConditionError.InvalidSyntax;
-        return switch (builtin.os.tag) {
-            .linux, .macos, .freebsd, .openbsd, .netbsd, .dragonfly => true,
-            else => false,
-        };
-    }
-
-    // Conditions that require arguments
-    if (!has_args) {
-        return ConditionError.MissingArgument;
-    }
-
-    if (std.mem.eql(u8, func_name, "env")) {
-        return evaluateEnv(trimmed_args, context);
-    } else if (std.mem.eql(u8, func_name, "exists")) {
-        return evaluateExists(trimmed_args, variables, context);
-    } else if (std.mem.eql(u8, func_name, "eq")) {
-        return evaluateEq(trimmed_args, variables, context, true);
-    } else if (std.mem.eql(u8, func_name, "neq")) {
-        return evaluateEq(trimmed_args, variables, context, false);
-    } else if (std.mem.eql(u8, func_name, "is_platform")) {
-        return evaluatePlatform(trimmed_args);
-    } else if (std.mem.eql(u8, func_name, "command")) {
-        return evaluateCommand(trimmed_args);
-    } else {
-        return ConditionError.UnknownFunction;
+    switch (predicate) {
+        // 0-argument predicates reject unexpected arguments.
+        .is_watching, .is_dry_run, .is_verbose, .is_macos, .is_linux, .is_windows, .is_unix => {
+            if (has_args) return ConditionError.InvalidSyntax;
+            return switch (predicate) {
+                .is_watching => context.watch_mode,
+                .is_dry_run => context.dry_run,
+                .is_verbose => context.verbose,
+                .is_macos => builtin.os.tag == .macos,
+                .is_linux => builtin.os.tag == .linux,
+                .is_windows => builtin.os.tag == .windows,
+                .is_unix => switch (builtin.os.tag) {
+                    .linux, .macos, .freebsd, .openbsd, .netbsd, .dragonfly => true,
+                    else => false,
+                },
+                else => unreachable,
+            };
+        },
+        // Predicates that require arguments.
+        .env, .exists, .eq, .neq, .is_platform, .command => {
+            if (!has_args) return ConditionError.MissingArgument;
+            return switch (predicate) {
+                .env => evaluateEnv(trimmed_args, context),
+                .exists => evaluateExists(trimmed_args, variables, context),
+                .eq => evaluateEq(trimmed_args, variables, context, true),
+                .neq => evaluateEq(trimmed_args, variables, context, false),
+                .is_platform => evaluatePlatform(trimmed_args),
+                .command => evaluateCommand(trimmed_args),
+                else => unreachable,
+            };
+        },
     }
 }
 
