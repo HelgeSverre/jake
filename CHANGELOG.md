@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.2] - 2026-12-28
+
+### Fixed
+
+- **Fixed Linux segfault in parallel (`-j`) file-target builds.** `JakefileIndex` previously held a pointer to the stack-local `Jakefile` inside `loadJakefile()`, which dangled once `LoadedJakefile` was returned by value and crashed `getRecipeByOutput()` during parallel graph construction. `JakefileIndex` now stores the heap-backed `recipes` slice directly.
+- **Fixed Windows `jake --web` socket reads.** Switched `readExact` in `src/webui/websocket.zig` (and WebUI tests) from Zig 0.15's deprecated `std.net.Stream.read` (which calls `ReadFile` on overlapped Winsock handles and fails with `error.Unexpected`) to `std.net.Stream.reader(&.{})`.
+- **Fixed Windows CI unit tests** in `src/runtime/executor.zig` and Vercel CLI staging for `src/webui/` assets in `jake web.deploy`.
+
 ## [0.10.1] - 2026-12-28
 
 ### Changed
