@@ -7,17 +7,17 @@ domain = "jakefile.dev"
 @desc "Start website dev server"
 task dev: [editors.build-highlighters]
     @cd site
-    @needs npm
-    npm install
-    npm run dev
+    @needs bun
+    bun install
+    bun run dev
 
 @group web
 @desc "Build website for production"
 task build: [editors.build-highlighters]
     @cd site
-    @needs npm
-    npm install
-    npm run build
+    @needs bun
+    bun install
+    bun run build
 
 
 ## todo: variables should expand in desc strings
