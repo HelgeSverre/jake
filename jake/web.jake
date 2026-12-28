@@ -25,7 +25,7 @@ task build: [editors.build-highlighters]
 @group web
 @desc "Deploy website to production"
 @needs vc "Install Vercel CLI: npm i -g vercel" -> _install-vercel
-task deploy:
+task deploy: [editors.build-highlighters, _sync-webui]
     @confirm "Deploy to production?"
     @cd site
     vc --prod --yes
@@ -33,9 +33,15 @@ task deploy:
 @group web
 @desc "Preview website deployment"
 @needs vc "Install Vercel CLI: npm i -g vercel" -> _install-vercel
-task preview:
+task preview: [editors.build-highlighters, _sync-webui]
     @cd site
     vc --yes
+
+# Stage embedded Web UI sources into site/ for Vercel CLI uploads (gitignored in root .gitignore)
+@quiet
+task _sync-webui:
+    mkdir -p site/src/webui-assets
+    cp src/webui/index.html src/webui/style.css src/webui/app.js site/src/webui-assets/
 
 # Private helper to install Vercel CLI
 @quiet

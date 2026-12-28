@@ -6,7 +6,13 @@ export const prerender = true;
 
 // Build /demos/webui-demo.html directly from src/webui/{index.html,style.css,app.js}
 // so the interactive marketing demo never drifts from the real embedded Web UI.
-const webuiDir = path.resolve(process.cwd(), '../src/webui');
+// Prefer ../src/webui (monorepo local & Git-connected builds), falling back to
+// ./src/webui-assets (staged by `jake web.deploy` when Vercel uploads only site/).
+const monorepoWebuiDir = path.resolve(process.cwd(), '../src/webui');
+const stagedWebuiDir = path.resolve(process.cwd(), 'src/webui-assets');
+const webuiDir = fs.existsSync(path.join(monorepoWebuiDir, 'index.html'))
+  ? monorepoWebuiDir
+  : stagedWebuiDir;
 
 const demoOverlayCss = `
 /* Demo badge + Guided Tour overlay */

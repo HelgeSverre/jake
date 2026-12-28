@@ -58,6 +58,7 @@ benchmark-results.txt
 
 # Generated site assets
 site/public/libs/
+site/src/webui-assets/
 
 # Zed extension build artifacts
 editors/zed-jake/extension.wasm
